@@ -1083,17 +1083,19 @@ def do_triage(cfg, state, a, now):
         print(f"no last run to triage from: {e}", file=sys.stderr)
         return 2
     found = (last.get("upstream") or {}).get("findings") or []
+    path = os.path.join(rdir, "triage.json")
+    tri = load_triage(path)
+    # Triaged since the last run, too: the list comes from that run's report.
+    found = [dict(e, triage=e.get("triage") or tri.get(triage_key(e))) for e in found]
     match = [e for e in found if e["latest"] == version and item in (e["host"], e["item"])]
     if not match:
         if item:
             print(f"the last run found nothing for {item} {version}.", file=sys.stderr)
-        print("Findings to triage:", file=sys.stderr)
-        for e in found:
-            if not e.get("triage"):
-                print(f"  ITEM={e['host']!r} VERSION={e['latest']!r}  {e.get('kind') or ''}", file=sys.stderr)
+        left = [e for e in found if not e.get("triage")]
+        print("Findings to triage:" if left else "Nothing left to triage.", file=sys.stderr)
+        for e in left:
+            print(f"  ITEM={e['host']!r} VERSION={e['latest']!r}  {e.get('kind') or ''}", file=sys.stderr)
         return 2 if item else 0
-    path = os.path.join(rdir, "triage.json")
-    tri = load_triage(path)
     for e in match:
         tri[triage_key(e)] = {"outcome": outcome, "note": a.note or "", "date": now.strftime("%Y-%m-%d"),
                               "by": os.environ.get("SUDO_USER") or os.environ.get("USER") or ""}
