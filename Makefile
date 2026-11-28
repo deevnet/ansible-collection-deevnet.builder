@@ -1,6 +1,6 @@
 .PHONY: help default host-keys host-keys-install pve-nag deps deps-force build check install-dev install-user rebuild apply list \
         publish clean-deps clean-project deep-clean all bootstrap-auth core-auth \
-        update-watch update-watch-now update-watch-show update-watch-dry-run update-watch-ack \
+        update-watch update-watch-now update-watch-show update-watch-dry-run update-watch-ack update-watch-triage \
         health-watch health-watch-now health-watch-dry-run \
         patch-mcp patch-mcp-test patch-mcp-test-refresh patch-mcp-register
 
@@ -91,6 +91,9 @@ help:
 "" \
 "  update-watch-ack" \
 "      Acknowledge what is new: the login banner keeps the scoreboard, marked nothing new" \
+"" \
+"  update-watch-triage ITEM=... VERSION=... OUTCOME=... [NOTE=...]" \
+"      Record how an upstream finding was triaged (v3); with no ITEM, list what is left" \
 "" \
 "  health-watch" \
 "      Deploy the health watcher on the Builder and its read-only check on the Builder VMs and hypervisors" \
@@ -210,7 +213,7 @@ pve-nag: install-dev
 	@ANSIBLE_COLLECTIONS_PATH="$(PROJECT_COLLECTIONS_PATH):$(USER_COLLECTIONS_PATH)" \
 	  ansible-playbook playbooks/site.yml --limit hypervisors --tags nag
 
-# ---------- Update watcher (Patch Management v2) ----------
+# ---------- Update watcher (Patch Management v2, v3) ----------
 update-watch: install-dev
 	@ANSIBLE_COLLECTIONS_PATH="$(PROJECT_COLLECTIONS_PATH):$(USER_COLLECTIONS_PATH)" \
 	  ansible-playbook playbooks/site.yml --limit 'update_watchers:builder:hypervisors' --tags update_watch,update_check
@@ -231,6 +234,14 @@ update-watch-show:
 
 update-watch-ack:
 	sudo -u deevnet-watch /usr/local/sbin/deevnet-update-watch --config /etc/deevnet/update-watch.json --ack
+
+# Patch Management v3: record how one upstream finding was triaged, so it is not
+# triaged twice. Without ITEM and VERSION it lists what is left to triage.
+#   make update-watch-triage ITEM='OpenBao' VERSION=2.6.6 OUTCOME=patch NOTE='next cycle'
+# OUTCOME: patch, new-line, end-of-life, archived, advisory or nothing.
+update-watch-triage:
+	@sudo -u deevnet-watch /usr/local/sbin/deevnet-update-watch --config /etc/deevnet/update-watch.json \
+	  --triage "$(ITEM)" "$(VERSION)" "$(OUTCOME)" --note "$(NOTE)"
 
 # ---------- Health watcher (INC-0007) ----------
 # update_watch too: the health watcher uses its account.

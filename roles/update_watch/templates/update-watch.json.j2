@@ -20,8 +20,13 @@
     "client_id": {{ update_watch_omada_client_id | to_json }},
     "client_secret": {{ update_watch_omada_client_secret | to_json }}
   },
+  "upstreams": {{ update_watch_upstreams | to_json }},
+  "hand_checked": {{ update_watch_hand_checked | to_json }},
+  "hand_check_days": {{ update_watch_hand_check_days | int }},
+  "eol_warn_days": {{ update_watch_eol_warn_days | int }},
+  "cache": {{ (update_watch_home ~ '/http-cache.json') | to_json }},
   "opnsense": {
-    "tags_url": {{ update_watch_opnsense_tags_url | to_json }},
+    "repo": {{ update_watch_opnsense_repo | to_json }},
     "discovery_dir": {{ update_watch_discovery_dir | to_json }}
   }
 }

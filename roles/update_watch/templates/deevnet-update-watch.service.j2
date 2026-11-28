@@ -1,6 +1,6 @@
 # {{ ansible_managed }}
 [Unit]
-Description=Report the updates waiting on the substrate (Patch Management v2)
+Description=Report the updates waiting on the substrate (Patch Management v2, v3)
 Wants=network-online.target
 After=network-online.target
 
@@ -9,7 +9,8 @@ Type=oneshot
 User={{ update_watch_user }}
 Group={{ update_watch_user }}
 ExecStart={{ update_watch_script }} --config {{ update_watch_config }}
-# A run is a minute or two: one SSH call per host, a few HTTPS calls.
+# A run is a minute or two: one SSH call per host, a few HTTPS calls, and
+# (v3) a git ls-remote per upstream repository.
 TimeoutStartSec=900
 NoNewPrivileges=true
 ProtectSystem=strict

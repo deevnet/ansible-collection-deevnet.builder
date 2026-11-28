@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""deevnet-update-watch - report what updates are waiting (Patch Management v2).
+"""deevnet-update-watch - report what updates are waiting (Patch Management v2, v3).
 
 Once a day, as the deevnet-watch account on the Builder:
   - every substrate host is asked, over SSH, what updates it has waiting. The
@@ -9,7 +9,13 @@ Once a day, as the deevnet-watch account on the Builder:
     have newer firmware;
   - OPNsense's published releases are compared with the version the newest
     discovery report saw on the core router. The router itself is not asked:
-    its only firmware privilege could also install updates.
+    its only firmware privilege could also install updates;
+  - (v3) what can't report its own updates is watched at the source: each
+    upstream entry's releases (GitHub, git tags, Docker Hub, endoflife.date),
+    its GitHub security advisories, and the end of life of the line in use,
+    against the version the newest discovery report saw. What no feed
+    publishes is checked by hand, and the watcher says when a check is due.
+    Each finding is triaged once (--triage), as the Discovery policy defines.
 
 It writes, in report_dir:
   latest.txt         everything waiting now, every run;
@@ -32,6 +38,10 @@ news. Nothing leaves the Builder: no mail, no network but the questions.
 
 --dry-run prints what it would write and leaves everything alone.
 --ack     acknowledges what is new: the banner stays, saying nothing is new.
+--triage ITEM VERSION OUTCOME [--note TEXT]
+          records how a finding of the last run was triaged, in
+          report_dir/triage.json: patch, new-line, end-of-life, archived,
+          advisory or nothing. One triaged as nothing is not shown again.
 
 A host it stops asking (made inactive, or gone from inventory) takes its
 unacknowledged news with it, so the banner never reports a system that is gone.
@@ -44,6 +54,7 @@ import re
 import ssl
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 
 # --- Reading what a host said ----------------------------------------------------
@@ -224,7 +235,9 @@ def ask_opnsense(cfg, tags=None):
     have = vtuple(base.group(0))
     if tags is None:
         try:
-            tags = [t["name"] for t in http_json(o["tags_url"])]
+            # git ls-remote, not GitHub's API: the upstream checks (v3) need the
+            # API's unauthenticated hourly allowance for advisories.
+            tags = git_tags(o.get("repo") or "opnsense/core")
         except Exception as e:  # noqa: BLE001
             return [], f"OPNsense releases: {e}"
     stable = sorted({vtuple(t) for t in tags if re.fullmatch(r"\d+\.\d+(\.\d+)?", t)})
@@ -242,6 +255,421 @@ def ask_opnsense(cfg, tags=None):
     return out, None
 
 
+# --- Upstream: what can't report its own updates (v3) ------------------------------
+#
+# Each entry of cfg["upstreams"] names a Software Catalog item as the newest
+# discovery report names it, and says where its releases, advisories and end of
+# life are published. The running version is what discovery observed, never a
+# pin: a pin is intent, not fact.
+#
+#   item              the discovery item ("OpenBao", "Grafana OSS")
+#   releases          {kind, ...} where new releases appear, or absent:
+#                       git-tags         repo; a GitHub repository's tags, through
+#                                        git ls-remote, which no rate limit counts.
+#                                        Pre-releases are left out by tag: the
+#                                        default takes dotted numbers alone
+#                       docker-tags      repo; Docker Hub's tags
+#                       endoflife        product; endoflife.date's latest per line
+#                       hand             nothing fetched: cfg["hand_checked"]
+#                     with tag, a regex whose first group is the version (default
+#                     an optional "v" and dotted numbers)
+#   observed          regex for the version in what discovery saw (first group)
+#   line              how many fields make a release line: 2 for OpenBao (2.6 and
+#                     2.7 are both maintained), 1 for semver majors, 0 for none.
+#                     A release in a newer line is a new line, the Evaluation stage's
+#   advisories        {repo}: GitHub's security advisories for the repository
+#   eol               {product}: endoflife.date, the line named by eol_line fields;
+#                     {date}: a date taken from the vendor; {after}: end of life
+#                     once a stable release of that line is out (PowerDNS)
+
+TRIAGE_OUTCOMES = {
+    "patch": "a patch within an approved line: the patch cycle",
+    "new-line": "a new line: Evaluation, then an upgrade change",
+    "end-of-life": "end of life announced: plan the upgrade or retirement, with a date",
+    "archived": "upstream archived or abandoned: a risk entry and a replacement decision",
+    "advisory": "a security advisory: Vulnerability Management assesses and records it",
+    "nothing": "nothing relevant: noted as seen",
+}
+
+DEFAULT_TAG = r"^v?(\d+(?:\.\d+)+)$"
+DEFAULT_OBSERVED = r"(\d+(?:\.\d+)*)"
+
+
+def ver(s):
+    """A comparable tuple of the numbers in a version: "v1.156.0-cluster" ->
+    (1, 156, 0); "2026-11-12" -> (2026, 11, 12)."""
+    m = re.match(r"\D*(\d+(?:[.-]\d+)*)", s or "")
+    return tuple(int(x) for x in re.split(r"[.-]", m.group(1))) if m else ()
+
+
+RUN_MEMO = {}
+
+
+def cache_get(cache, url, extract, headers=None):
+    """extract(json) for url, asked once a run, and conditionally (ETag), so an
+    unchanged answer is not sent again. The last answer is kept in cache."""
+    if url in RUN_MEMO:
+        return RUN_MEMO[url]
+    RUN_MEMO[url] = _cache_get(cache, url, extract, headers)
+    return RUN_MEMO[url]
+
+
+def _cache_get(cache, url, extract, headers=None):
+    ent = cache.get(url) or {}
+    hdr = {"Accept": "application/vnd.github+json", **(headers or {})}
+    if ent.get("etag"):
+        hdr["If-None-Match"] = ent["etag"]
+    req = urllib.request.Request(url, headers={"User-Agent": "deevnet-update-watch", **hdr})
+    try:
+        with urllib.request.urlopen(req, timeout=30, context=ssl.create_default_context()) as r:
+            val = extract(json.load(r))
+            cache[url] = {"etag": r.headers.get("ETag"), "value": val}
+            return val
+    except urllib.error.HTTPError as e:
+        if e.code == 304 and "value" in ent:
+            return ent["value"]
+        raise
+
+
+def git_tags(repo):
+    p = subprocess.run(["git", "ls-remote", "--tags", "--refs", f"https://github.com/{repo}"],
+                       capture_output=True, text=True, timeout=60,
+                       env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    if p.returncode != 0:
+        raise RuntimeError((p.stderr.strip() or f"git ls-remote exit {p.returncode}")[:200])
+    return [line.split("refs/tags/", 1)[1] for line in p.stdout.splitlines() if "refs/tags/" in line]
+
+
+def fetch_releases(src, cache, eol_products):
+    """The stable versions a source has published, as strings."""
+    kind = src.get("kind")
+    pat = re.compile(src.get("tag") or DEFAULT_TAG)
+
+    def pick(names):
+        return sorted({m.group(1) for m in map(pat.match, names) if m}, key=ver)
+
+    if kind == "git-tags":
+        return pick(git_tags(src["repo"]))
+    if kind == "docker-tags":
+        url = f"https://hub.docker.com/v2/repositories/{src['repo']}/tags?page_size=100&ordering=last_updated"
+        return pick(cache_get(cache, url, lambda d: [t["name"] for t in d.get("results", [])]))
+    if kind == "endoflife":
+        return pick([r["latest"]["name"] for r in eol_products(src["product"]) if r.get("latest")])
+    raise ValueError(f"unknown release source kind {kind!r}")
+
+
+def endoflife(cache):
+    """product -> its endoflife.date releases, fetched once a run."""
+    seen = {}
+
+    def get(product):
+        if product not in seen:
+            url = f"https://endoflife.date/api/v1/products/{product}/"
+            seen[product] = cache_get(cache, url, lambda d: [
+                {"name": r["name"], "eol": r.get("eolFrom"), "is_eol": r.get("isEol"),
+                 "latest": r.get("latest")} for r in d["result"]["releases"]])
+        return seen[product]
+    return get
+
+
+def newer(have, stable, depth):
+    """[(version, kind)]: the newest release in the running line, and the newest
+    in a newer line, of those newer than have."""
+    h, out = ver(have), []
+    vs = [(ver(v), v) for v in stable]
+    same = [s for t, s in vs if t > h and t[:depth] == h[:depth]]
+    if same:
+        out.append((same[-1], "point release" if depth >= 2 else "release"))
+    if depth:
+        later = [(t, s) for t, s in vs if t[:depth] > h[:depth]]
+        if later:
+            out.append((later[-1][1], "new release line"))
+    return out
+
+
+# GitHub's vulnerable_version_range is free text in practice: "< 2.6.5, < 2.7.2",
+# ">= v1.147.0, < v1.154.0", ">=9.2.0 <9.2.10 >=9.3.0 <9.3.4", "0.25.0".
+RANGE_OP = re.compile(r"(>=|<=|>|<|=)?\s*v?(\d+(?:\.\d+)*)")
+
+
+def in_range(v, text):
+    """True, False, or None when the range can't be read. A lower bound opens an
+    interval and an upper bound closes it; the intervals are alternatives."""
+    toks = RANGE_OP.findall(text or "")
+    if not toks:
+        return None
+    t, ivs, cur = ver(v), [], [None, None]
+    for op, num in toks:
+        n = ver(num)
+        if op in (">", ">="):
+            if cur[0] is not None or cur[1] is not None:
+                ivs.append(cur)
+            cur = [(op, n), None]
+        elif op in ("<", "<="):
+            cur[1] = (op, n)
+            ivs.append(cur)
+            cur = [None, None]
+        else:  # an exact version
+            ivs.append([(">=", n), ("<=", n)])
+    if cur[0] is not None:
+        ivs.append(cur)
+
+    def ok(iv):
+        lo, hi = iv
+        if lo and not (t > lo[1] if lo[0] == ">" else t >= lo[1]):
+            return False
+        if hi and not (t < hi[1] if hi[0] == "<" else t <= hi[1]):
+            return False
+        return True
+    return any(ok(iv) for iv in ivs)
+
+
+def affected(v, adv):
+    """Whether the running version v is affected by a GitHub advisory: True,
+    False, or None when its ranges can't be read. A patched version in the same
+    line at or below v means fixed, whatever the range says: maintainers write
+    "< 2.6.5, < 2.7.2" for two lines."""
+    t = ver(v)
+    vulns = adv.get("vulnerabilities") or []
+    patched = [ver(p) for x in vulns for p in re.split(r"[,\s]+", x.get("patched_versions") or "") if ver(p)]
+    if any(p[:2] == t[:2] and t >= p for p in patched):
+        return False
+    if patched and all(p < t for p in patched):
+        return False
+    res = [in_range(v, x.get("vulnerable_version_range")) for x in vulns]
+    if any(r is True for r in res):
+        return True
+    if res and all(r is False for r in res):
+        return False
+    return None
+
+
+def ask_advisories(src, current, cache, now, unknown_days=180):
+    """[{id, severity, summary, fixed, url, affected}] of the repository's
+    advisories that affect current, or might (ranges unreadable, published in the
+    last unknown_days)."""
+    url = f"https://api.github.com/repos/{src['repo']}/security-advisories?per_page=100&state=published"
+    advs = cache_get(cache, url, lambda d: [
+        {"id": a["ghsa_id"], "severity": a.get("severity"), "summary": (a.get("summary") or "")[:160],
+         "url": a.get("html_url"), "published": a.get("published_at"), "withdrawn": a.get("withdrawn_at"),
+         "vulnerabilities": [{"vulnerable_version_range": v.get("vulnerable_version_range"),
+                              "patched_versions": v.get("patched_versions")} for v in a.get("vulnerabilities") or []]}
+        for a in d])
+    out = []
+    for a in advs:
+        if a.get("withdrawn"):
+            continue
+        hit = affected(current, a)
+        if hit is False:
+            continue
+        if hit is None:
+            try:
+                if (now - parse_iso(a["published"])).days > unknown_days:
+                    continue
+            except (TypeError, ValueError):
+                pass
+        fixed = sorted({p for x in a["vulnerabilities"] for p in re.split(r"[,\s]+", x.get("patched_versions") or "")
+                        if p}, key=ver)
+        out.append({"id": a["id"], "severity": a.get("severity"), "summary": a["summary"], "url": a["url"],
+                    "fixed": fixed, "affected": hit, "published": a.get("published")})
+    return out
+
+
+SEV_ORDER = ["critical", "high", "medium", "moderate", "low"]
+
+
+def advisory_finding(advs, current, depth=2):
+    """One finding for every advisory affecting an item: they are triaged together,
+    and are news again only when a newer one is published. fix is the release in
+    the running line (depth fields) that fixes them all, when there is one."""
+    t, depth = ver(current), max(depth, 1)
+    by = {}
+    for a in advs:
+        by[a["severity"] or "unrated"] = by.get(a["severity"] or "unrated", 0) + 1
+    counts = ", ".join(f"{n} {s}" for s, n in sorted(by.items(), key=lambda kv: (
+        SEV_ORDER.index(kv[0]) if kv[0] in SEV_ORDER else 9)))
+    in_line = [max((f for f in a["fixed"] if ver(f)[:depth] == t[:depth]), key=ver, default=None) for a in advs]
+    fix = max((f for f in in_line if f), key=ver, default=None) if all(in_line) else None
+    unfixed = sum(1 for f in in_line if not f)
+    newest = max(advs, key=lambda a: a.get("published") or "")
+    kind = f"{len(advs)} advisor{'ies' if len(advs) != 1 else 'y'}: {counts}; " + (
+        f"all fixed in {fix}" if fix else f"{unfixed} with no fix in the {'.'.join(map(str, t[:depth]))} line")
+    return {"item": "security advisories", "latest": "advisories", "kind": kind, "security": True,
+            "fix": fix, "advisories": sorted(advs, key=lambda a: (
+                SEV_ORDER.index(a["severity"]) if a["severity"] in SEV_ORDER else 9, a["id"])),
+            # News, and triage, again when a newer advisory is published.
+            "key": f"advisories|{newest['id']}"}
+
+
+def eol_of(ent, current, releases, eol_products, now):
+    """{line, eol, days_left, status, source} for the running line, or None when
+    the entry records no end of life."""
+    e = ent.get("eol")
+    if not e:
+        return None
+    depth = int(e.get("line", ent.get("line", 1)) or 1)
+    line = ".".join(map(str, ver(current)[:depth]))
+    out = {"line": line, "eol": None, "days_left": None, "status": "no date published", "source": None}
+    if "product" in e:
+        out["source"] = f"endoflife.date/{e['product']}"
+        rel = next((r for r in eol_products(e["product"]) if r["name"] == line), None)
+        if rel is None:
+            out["status"] = f"line {line} not listed by endoflife.date"
+            return out
+        if isinstance(rel.get("eol"), str):
+            out["eol"] = rel["eol"]
+        elif rel.get("is_eol"):
+            out["status"] = "past end of life"
+            return out
+    elif "date" in e:
+        out["eol"], out["source"] = e["date"], e.get("source", "recorded")
+    elif "after" in e:
+        out["source"] = e.get("source", "recorded")
+        after = ver(e["after"])
+        if any(ver(r)[:len(after)] == after for r in releases or []):
+            out["status"] = f"past end of life: {e['after']} is out"
+        else:
+            out["status"] = f"ends when {e['after']} is released"
+        return out
+    if out["eol"]:
+        days = (datetime.date.fromisoformat(out["eol"]) - now.date()).days
+        out["days_left"] = days
+        out["status"] = "past end of life" if days < 0 else "supported"
+    return out
+
+
+def observed_versions(rep, item, host=None):
+    """{host: version} for a discovery item, or for one host."""
+    out = {}
+    for h, rows in (rep or {}).get("hosts", {}).items():
+        name = h.split(" ", 1)[0]  # "dv02nms001v01 (Omada)"
+        if host and name != host:
+            continue
+        for r in rows:
+            if r.get("item") == item and r.get("observed"):
+                out.setdefault(name, r["observed"])
+    return out
+
+
+def newest_discovery(d):
+    try:
+        reports = sorted(f for f in os.listdir(d) if re.fullmatch(r"\d{4}-\d{2}-\d{2}\.json", f))
+    except OSError as e:
+        return None, None, f"no discovery reports: {e}"
+    if not reports:
+        return None, None, "no discovery report yet: run make discover"
+    return json.load(open(os.path.join(d, reports[-1]), encoding="utf-8")), reports[-1][:10], None
+
+
+def ask_upstreams(cfg, cache, now, rep=None, fetch=None):
+    """(findings, eols, failures, rows).
+
+    findings  extras for the report: newer releases and advisories affecting
+              what runs, each {host: item, item, current, latest, kind, src,
+              hosts, upstream: True}
+    eols      [{item, line, eol, days_left, status, hosts}]
+    failures  {"<item> releases": error}
+    rows      every entry's state for latest.json: what runs, the last release
+              seen, its sources
+    fetch     for tests: (entry, cache) -> [stable versions]
+    """
+    if rep is None:
+        rep, _, err = newest_discovery((cfg.get("opnsense") or {}).get("discovery_dir", ""))
+        if err:
+            return [], [], {"Upstream releases": err}, []
+    products = endoflife(cache)
+    findings, eols, failures, rows = [], [], {}, []
+    for ent in cfg.get("upstreams") or []:
+        item, src_name = ent["item"], f"{ent['item']} releases"
+        obs_re = re.compile(ent.get("observed") or DEFAULT_OBSERVED)
+        seen = {}
+        for h, v in observed_versions(rep, item).items():
+            m = obs_re.search(v)
+            if m:
+                seen[h] = m.group(1)
+        row = {"item": item, "hosts": sorted(seen), "running": sorted(set(seen.values()), key=ver),
+               "release_source": ent.get("releases"), "advisory_source": ent.get("advisories"),
+               "latest": None, "error": None}
+        rows.append(row)
+        if not seen:
+            row["error"] = "not in the newest discovery report"
+            continue
+        current = min(seen.values(), key=ver)
+        hosts = row["hosts"]
+        base = {"host": item, "item": item, "current": current, "src": src_name, "hosts": hosts, "upstream": True}
+        stable = None
+        rel = ent.get("releases")
+        if rel and rel.get("kind") != "hand":
+            try:
+                stable = fetch(ent, cache) if fetch else fetch_releases(rel, cache, products)
+            except Exception as e:  # noqa: BLE001 - reported, not raised
+                failures[src_name] = f"{rel.get('kind')} {rel.get('repo') or rel.get('product')}: {e}"[:300]
+            if stable:
+                row["latest"] = stable[-1]
+                for v, kind in newer(current, stable, int(ent.get("line", 1))):
+                    findings.append({**base, "latest": v, "kind": kind})
+        if ent.get("advisories") and not fetch:
+            try:
+                advs = ask_advisories(ent["advisories"], current, cache, now)
+            except Exception as e:  # noqa: BLE001
+                failures[src_name] = f"advisories {ent['advisories'].get('repo')}: {e}"[:300]
+                advs = []
+            if advs:
+                findings.append({**base, **advisory_finding(advs, current, int(ent.get("line", 1)))})
+        try:
+            e = eol_of(ent, current, stable, products, now)
+        except Exception as e2:  # noqa: BLE001
+            failures[src_name] = f"end of life: {e2}"[:300]
+            e = None
+        if e:
+            row["eol"] = e
+            eols.append({"item": item, "hosts": hosts, **e})
+    return findings, eols, failures, rows
+
+
+def ask_hand_checked(cfg, rep, now, stale_days=30):
+    """(findings, due, rows) for what no feed publishes: each entry's recorded
+    latest version against what discovery saw, and whether its hand check is
+    older than stale_days. due: [{item, host, checked, url}]."""
+    findings, due, rows = [], [], []
+    for ent in cfg.get("hand_checked") or []:
+        item, host = ent["item"], ent.get("host")
+        seen = observed_versions(rep, item, host)
+        obs_re = re.compile(ent.get("observed") or DEFAULT_OBSERVED)
+        row = {"item": item, "host": host, "latest": ent.get("latest") or None, "checked": ent.get("checked") or None,
+               "url": ent.get("url"), "running": {}}
+        for h, v in seen.items():
+            m = obs_re.search(v)
+            cur = m.group(1) if m else v
+            row["running"][h] = cur
+            if row["latest"] and ver(row["latest"]) > ver(cur):
+                findings.append({"host": h, "item": item, "current": cur, "latest": row["latest"],
+                                 "kind": "checked by hand", "src": "hand-checked", "hosts": [h]})
+        checked = row["checked"]
+        age = (now.date() - datetime.date.fromisoformat(checked)).days if checked else None
+        row["check_age_days"] = age
+        if age is None or age > stale_days:
+            due.append({"item": item, "host": host, "checked": checked, "url": ent.get("url")})
+        rows.append(row)
+    return findings, due, rows
+
+
+def load_triage(path):
+    try:
+        return json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def triage_key(e):
+    """host|latest for a release; host|advisories|<newest id> for advisories."""
+    return f"{e['host']}|{e.get('key') or e['latest']}"
+
+
+def untriaged(findings, triage):
+    return [e for e in findings if triage_key(e) not in triage]
+
+
 # --- Deciding what is news --------------------------------------------------------
 
 
@@ -253,12 +681,15 @@ def parse_iso(s):
     return datetime.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
 
 
-def evaluate(state, hosts, extras, failures, now, remind_days):
+def evaluate(state, hosts, extras, failures, now, remind_days, eols=(), due=(), eol_warn_days=183):
     """Update state in place; return the 'what is new' lines, empty when nothing is.
 
     hosts:    {name: parsed check} for hosts that answered and are reported on
-    extras:   [{host, item, current, latest, kind?}] from Omada and OPNsense
+    extras:   [{host, item, current, latest, kind?}] from Omada, OPNsense, the
+              upstream sources and the hand-checked list
     failures: {name: error} for whatever did not answer
+    eols:     [{item, line, eol, days_left, status, hosts}] for the lines in use
+    due:      [{item, host, checked, url}] hand checks older than they should be
     """
     items = state.setdefault("items", {})
     down = state.setdefault("down", {})
@@ -301,13 +732,38 @@ def evaluate(state, hosts, extras, failures, now, remind_days):
                 news.append(f"{name}: {len(names)} {label}: {', '.join(names[:20])}{more}")
     for e in extras:
         kind = f" ({e['kind']})" if e.get("kind") else ""
-        k = f"{e['host']}|{e['item']}|{e['latest']}"
+        k = f"{e['host']}|{e['item']}|{e.get('key') or e['latest']}"
         st = note(k, e.get("src", e["host"]))
-        line = f"{e['host']}: {e['item']} {e['latest']} is out{kind}; running {e['current']}"
+        if e.get("advisories"):
+            line = f"{e['host']}: {e['kind'].replace(';', ' affecting ' + e['current'] + ';', 1)}"
+        elif e.get("upstream"):
+            line = f"{e['host']}: {e['latest']} is out{kind}; running {e['current']} on {', '.join(e['hosts'])}"
+        else:
+            line = f"{e['host']}: {e['item']} {e['latest']} is out{kind}; running {e['current']}"
         if st == "new":
             news.append(line)
         elif st == "remind":
             news.append(f"{line} (still waiting, {waited(k)} days)")
+    for e in eols:
+        # Reported once a line is within eol_warn_days of its end, or past it.
+        past = e["status"].startswith("past")
+        if not (past or (e.get("days_left") is not None and e["days_left"] <= eol_warn_days)):
+            continue
+        k = f"{e['item']}|eol|{e['line']}"
+        st = note(k, f"{e['item']} releases")
+        when = f" on {e['eol']}" if e.get("eol") else ""
+        line = (f"{e['item']}: {e['line']} is past end of life{when}" if past else
+                f"{e['item']}: {e['line']} reaches end of life{when}, in {e['days_left']} days")
+        if st:
+            news.append(f"{line}; running on {', '.join(e['hosts'])}")
+    for d in due:
+        # Once per hand check, then every remind_days until it is done.
+        k = f"{d['item']}|{d.get('host') or ''}|hand check|{d.get('checked') or 'never'}"
+        st = note(k, "hand-checked")
+        where = f" on {d['host']}" if d.get("host") else ""
+        last = f"last checked {d['checked']}" if d.get("checked") else "never checked"
+        if st:
+            news.append(f"{d['item']}{where}: check the vendor for a newer release ({last}): {d.get('url') or ''}".rstrip(": "))
 
     # Gone from what is waiting: applied, or superseded. Forget it, so it is
     # news again if it ever comes back.
@@ -353,7 +809,15 @@ def summary(hosts, unmailed, extras, failures, notes=()):
         s = f", {len(sec)} security: {', '.join(sec[:15])}{' ...' if len(sec) > 15 else ''}" if sec else ""
         lines.append(f"  {name}: {len(ups)} waiting{s} ({h['os']}){stale}{err}{tail}")
     for e in extras:
-        lines.append(f"  {e['host']}: {e['item']} {e['current']} -> {e['latest']}")
+        tri = f"  [triaged: {e['triage']['outcome']}]" if e.get("triage") else "  [to triage]"
+        if e.get("advisories"):
+            lines.append(f"  {e['host']}: {e['kind']}; running {e['current']}{tri}")
+            lines += [f"      {a['id']} {a['severity'] or 'unrated'}: {a['summary']}"
+                      f"{' (range unclear)' if a['affected'] is None else ''}" for a in e["advisories"]]
+        elif e.get("upstream"):
+            lines.append(f"  {e['host']}: {e['current']} -> {e['latest']} ({e['kind']}){tri}")
+        else:
+            lines.append(f"  {e['host']}: {e['item']} {e['current']} -> {e['latest']}{tri}")
     for name, err in sorted(failures.items()):
         lines.append(f"  {name}: no answer ({err})")
     lines += [f"  {n}" for n in notes]
@@ -372,11 +836,39 @@ def headline(hosts, extras, failures):
     return line
 
 
-def report(cfg, title, news, hosts, unmailed, extras, failures, now, notes=()):
+def eol_lines(eols, warn_days=183):
+    out = []
+    for e in sorted(eols, key=lambda e: (e.get("days_left") is None, e.get("days_left") or 0, e["item"])):
+        mark = "  <-- within six months" if (e.get("days_left") is not None and 0 <= e["days_left"] <= warn_days) \
+            else ("  <--" if e["status"].startswith("past") else "")
+        when = f"{e['eol']} ({e['days_left']} days)" if e.get("eol") else e["status"]
+        out.append(f"  {e['item']} {e['line']}: {when}{mark}")
+    return out
+
+
+def hand_lines(rows):
+    out = []
+    for r in rows:
+        where = f" on {r['host']}" if r.get("host") else ""
+        last = f"checked {r['checked']}, latest {r['latest']}" if r.get("checked") else "never checked"
+        out.append(f"  {r['item']}{where}: running {', '.join(r['running'].values()) or 'not seen'}; {last}"
+                   f"{'; ' + r['url'] if r.get('url') else ''}")
+    return out
+
+
+def report(cfg, title, news, hosts, unmailed, extras, failures, now, notes=(), eols=(), hand=()):
     body = [title, "", *scoreboard(cfg, {**hosts, **unmailed}, extras, failures), ""]
     if news:
         body += ["New:", *[f"  {x}" for x in news], ""]
-    body += ["Everything waiting now:", *summary(hosts, unmailed, extras, failures, notes), "",
+    body += ["Everything waiting now:", *summary(hosts, unmailed, extras, failures, notes), ""]
+    if eols:
+        body += ["End of life of the lines in use:", *eol_lines(eols), ""]
+    if hand:
+        body += ["Checked by hand (no feed):", *hand_lines(hand), ""]
+    if any(not e.get("triage") for e in extras):
+        body += ["Triage each upstream finding once: make update-watch-triage ITEM=... VERSION=... "
+                 f"OUTCOME={'|'.join(TRIAGE_OUTCOMES)} (deevnet.builder)", ""]
+    body += [
              f"Checked {iso(now)} by deevnet-update-watch on {cfg['self']}.",
              "Applying them is the monthly patch cycle; see the runbook's Patching page.", ""]
     return "\n".join(body)
@@ -466,9 +958,10 @@ def scoreboard(cfg, results, extras, failures, marked=frozenset()):
             unknown += t["unknown"]
             extra = f"  ({t['unknown']} unsorted)" if t["unknown"] else ""
             lines.append(f"  {name:<{w - 2}}{cells(t)}{flag(name)}{extra}".rstrip())
-    net = [e for e in extras] + [{"host": n} for n in ("OPNsense releases", "Omada") if n in failures]
+    net = [e for e in extras if not e.get("upstream")] + [{"host": n} for n in ("OPNsense releases", "Omada")
+                                                          if n in failures]
     if net:
-        lines.append("Network")
+        lines.append("Network and firmware")
         for e in net:
             if "item" not in e:
                 lines.append(f"  {e['host']:<{w - 2}}{'not checked':>23}{flag(e['host'])}".rstrip())
@@ -479,16 +972,40 @@ def scoreboard(cfg, results, extras, failures, marked=frozenset()):
             for k in total:
                 total[k] += t[k]
             lines.append(f"  {e['host']:<{w - 2}}{cells(t)}{flag(e['host'])}  {e['item']} {e['latest']}")
+    # Upstream (v3): a row per item behind its source. Major counts a newer
+    # release line, Minor a release in the running line, Security the
+    # advisories that affect what runs.
+    ups, down = {}, [n[:-len(" releases")] for n in sorted(failures)
+                     if n.endswith(" releases") and n != "OPNsense releases"]
+    for e in extras:
+        if e.get("upstream"):
+            t = ups.setdefault(e["host"], {"major": 0, "minor": 0, "security": 0, "latest": []})
+            if e.get("advisories"):
+                t["security"] += len(e["advisories"])
+            else:
+                t["major" if e.get("kind") == "new release line" else "minor"] += 1
+                t["latest"].append(e["latest"])
+    if ups or down:
+        lines.append("Upstream")
+        for name in sorted(set(ups) | set(down)):
+            if name not in ups:
+                lines.append(f"  {name:<{w - 2}}{'not checked':>23}{flag(name)}".rstrip())
+                continue
+            t = ups[name]
+            for k in total:
+                total[k] += t[k]
+            lines.append(f"  {name:<{w - 2}}{cells(t)}{flag(name)}  {', '.join(t['latest'])}".rstrip())
     lines.append(f"{'Total':<{w}}{cells(total)}")
     if unknown:
         lines.append(f"{unknown} not sorted into major or minor: the host's check does not say what is installed")
     return lines
 
 
-def notice_text(state, report_dir, board=()):
+def notice_text(state, report_dir, board=(), to_triage=0):
     """The banner: the scoreboard at every login. Its first line says whether
     anything is new since the operator last acknowledged; empty only before the
-    first run has drawn a scoreboard."""
+    first run has drawn a scoreboard. to_triage: upstream findings not yet
+    triaged, said under the scoreboard until each is."""
     if not board:
         return ""
     pending = state.get("pending") or []
@@ -500,13 +1017,15 @@ def notice_text(state, report_dir, board=()):
     else:
         head = "Deevnet updates waiting (nothing new since last acknowledged)"
         foot = f"Details: {report_dir}/latest.txt, or ask Claude what needs patching"
-    lines = [head, "", *board, "", foot]
+    tri = ([f"{to_triage} upstream finding{'s' if to_triage != 1 else ''} to triage: "
+            "make update-watch-triage (deevnet.builder)"] if to_triage else [])
+    lines = [head, "", *board, "", *tri, foot]
     width = max(len(x) for x in lines)
     bar = "=" * min(width, 100)
     return "\n".join([bar, *lines, bar]) + "\n"
 
 
-def as_json(cfg, hosts, unmailed, extras, failures, notes, state, now):
+def as_json(cfg, hosts, unmailed, extras, failures, notes, state, now, upstream=None):
     """Everything the run found, for tools to read (deevnet-patch-mcp): latest.txt as data."""
     eol = cfg.get("eol") or {}
     kinds = {t["name"]: t.get("kind", "Other") for t in cfg["targets"]}
@@ -523,8 +1042,12 @@ def as_json(cfg, hosts, unmailed, extras, failures, notes, state, now):
         if name in kinds:
             out[name] = {"kind": kinds[name], "answered": False, "error": err, "updates": []}
     return json.dumps({
-        "version": 1, "checked_at": iso(now), "self": cfg["self"], "kinds": cfg.get("kinds", []),
-        "hosts": out, "network": extras,
+        "version": 2, "checked_at": iso(now), "self": cfg["self"], "kinds": cfg.get("kinds", []),
+        "hosts": out, "network": [e for e in extras if not e.get("upstream")],
+        # v3: newer releases and advisories at the source, each item's sources and
+        # last release seen, the end of life of each line in use, the hand-checked
+        # list, and the triage recorded so far.
+        "upstream": upstream or {},
         "failures": {k: v for k, v in failures.items() if k not in kinds},
         "notes": list(notes), "pending": state.get("pending") or [], "eol": eol,
     }, indent=1, sort_keys=True) + "\n"
@@ -541,12 +1064,51 @@ def write(path, text):
 # --- Running ----------------------------------------------------------------------
 
 
+def do_triage(cfg, state, a, now):
+    """Record a triage outcome for one finding of the last run (--triage)."""
+    rdir = cfg["report_dir"]
+    item, version, outcome = a.triage
+    if item and outcome not in TRIAGE_OUTCOMES:
+        print(f"outcome must be one of: {', '.join(TRIAGE_OUTCOMES)}", file=sys.stderr)
+        return 2
+    try:
+        last = json.load(open(os.path.join(rdir, "latest.json"), encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        print(f"no last run to triage from: {e}", file=sys.stderr)
+        return 2
+    found = (last.get("upstream") or {}).get("findings") or []
+    match = [e for e in found if e["latest"] == version and item in (e["host"], e["item"])]
+    if not match:
+        if item:
+            print(f"the last run found nothing for {item} {version}.", file=sys.stderr)
+        print("Findings to triage:", file=sys.stderr)
+        for e in found:
+            if not e.get("triage"):
+                print(f"  ITEM={e['host']!r} VERSION={e['latest']!r}  {e.get('kind') or ''}", file=sys.stderr)
+        return 2 if item else 0
+    path = os.path.join(rdir, "triage.json")
+    tri = load_triage(path)
+    for e in match:
+        tri[triage_key(e)] = {"outcome": outcome, "note": a.note or "", "date": now.strftime("%Y-%m-%d"),
+                              "by": os.environ.get("SUDO_USER") or os.environ.get("USER") or ""}
+    write(path, json.dumps(tri, indent=1, sort_keys=True) + "\n")
+    left = len([k for k in state.get("to_triage") or [] if k not in tri])
+    state["to_triage"] = [k for k in state.get("to_triage") or [] if k not in tri]
+    write(cfg["state"], json.dumps(state, indent=1, sort_keys=True))
+    write(os.path.join(rdir, "notice"), notice_text(state, rdir, state.get("board") or [], left))
+    print(f"{match[0]['host']} {version}: {outcome} ({TRIAGE_OUTCOMES[outcome]}); {left} left to triage")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--config", default="/etc/deevnet/update-watch.json")
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--dry-run", action="store_true")
     g.add_argument("--ack", action="store_true")
+    g.add_argument("--triage", nargs=3, metavar=("ITEM", "VERSION", "OUTCOME"),
+                   help="record the triage of one finding: " + ", ".join(TRIAGE_OUTCOMES))
+    ap.add_argument("--note", default="", help="with --triage: why, in a few words")
     a = ap.parse_args()
     cfg = json.load(open(a.config, encoding="utf-8"))
     rdir = cfg["report_dir"]
@@ -562,9 +1124,12 @@ def main():
         state["pending"] = []
         write(state_path, json.dumps(state, indent=1, sort_keys=True))
         # The banner stays, without its "new" marks: the last run's scoreboard.
-        write(os.path.join(rdir, "notice"), notice_text(state, rdir, state.get("board") or []))
+        write(os.path.join(rdir, "notice"), notice_text(state, rdir, state.get("board") or [],
+                                                        len(state.get("to_triage") or [])))
         print(f"acknowledged {n}; the banner shows nothing new")
         return 0
+    if a.triage:
+        return do_triage(cfg, state, a, now)
 
     hosts, unmailed, failures = {}, {}, {}
     for t in cfg["targets"]:
@@ -586,18 +1151,59 @@ def main():
         if err:
             failures[source] = err
 
+    # Upstream (v3). The HTTP cache lives beside the state: a 304 costs nothing.
+    cache_path = cfg.get("cache") or os.path.join(os.path.dirname(state_path), "http-cache.json")
+    try:
+        cache = json.load(open(cache_path, encoding="utf-8"))
+    except (OSError, ValueError):
+        cache = {}
+    rep, rep_date, rep_err = newest_discovery((cfg.get("opnsense") or {}).get("discovery_dir", ""))
+    eols, hand_rows, due, up_rows = [], [], [], []
+    if rep_err:
+        failures["Upstream releases"] = rep_err
+    else:
+        found, eols, fails, up_rows = ask_upstreams(cfg, cache, now, rep)
+        extras += found
+        failures.update(fails)
+        found, due, hand_rows = ask_hand_checked(cfg, rep, now, int(cfg.get("hand_check_days", 30)))
+        extras += found
+    # Each finding is triaged once; one triaged as nothing relevant is seen, and
+    # neither waits nor is news again.
+    triage = load_triage(os.path.join(rdir, "triage.json"))
+    for e in extras:
+        if triage_key(e) in triage:
+            e["triage"] = triage[triage_key(e)]
+    findings = list(extras)
+    extras = [e for e in extras if (e.get("triage") or {}).get("outcome") != "nothing"]
+    state["to_triage"] = sorted({triage_key(e) for e in extras if not e.get("triage")})
+    # Each source's last-seen release, kept from run to run.
+    last_seen = state.setdefault("upstream", {})
+    for r in up_rows:
+        if r.get("latest"):
+            if (last_seen.get(r["item"]) or {}).get("latest") != r["latest"]:
+                last_seen[r["item"]] = {"latest": r["latest"], "seen_at": iso(now)}
+            r["last_seen"] = last_seen[r["item"]]
+
     forgotten = forget_unwatched(state, [t["name"] for t in cfg["targets"]])
-    news = evaluate(state, hosts, extras, failures, now, int(cfg.get("remind_days", 30)))
+    news = evaluate(state, hosts, extras, failures, now, int(cfg.get("remind_days", 30)), eols, due,
+                    int(cfg.get("eol_warn_days", 183)))
     day = now.strftime("%Y-%m-%d")
     state.setdefault("pending", []).extend({"date": day, "line": x} for x in news)
     title = headline(hosts, extras, failures)
-    latest = report(cfg, title, [], hosts, unmailed, extras, failures, now, notes)
-    dated = report(cfg, title, news, hosts, unmailed, extras, failures, now, notes) if news else None
+    latest = report(cfg, title, [], hosts, unmailed, extras, failures, now, notes, eols, hand_rows)
+    dated = report(cfg, title, news, hosts, unmailed, extras, failures, now, notes, eols, hand_rows) if news else None
     marked = {p["line"].split(":", 1)[0] for p in state["pending"]}
-    notice = notice_text(state, rdir, scoreboard(cfg, {**hosts, **unmailed}, extras, failures, marked))
+    n_tri = len(state["to_triage"])
+    notice = notice_text(state, rdir, scoreboard(cfg, {**hosts, **unmailed}, extras, failures, marked), n_tri)
     # Unmarked, for --ack to redraw the banner without running the checks.
     state["board"] = scoreboard(cfg, {**hosts, **unmailed}, extras, failures)
-    data = as_json(cfg, hosts, unmailed, extras, failures, notes, state, now)
+    upstream = {"discovery_report": rep_date, "findings": [e for e in findings if e.get("upstream") or
+                                                           e.get("src") in ("hand-checked", "Omada",
+                                                                            "OPNsense releases")],
+                "items": up_rows, "eol": eols, "eol_warn_days": int(cfg.get("eol_warn_days", 183)),
+                "hand_checked": hand_rows, "hand_checks_due": due, "triage": triage,
+                "triage_outcomes": TRIAGE_OUTCOMES}
+    data = as_json(cfg, hosts, unmailed, extras, failures, notes, state, now, upstream)
 
     if a.dry_run:
         print(f"--- {rdir}/notice\n{notice or '(empty)'}")
@@ -612,11 +1218,11 @@ def main():
         write(path, prior + dated)
     write(os.path.join(rdir, "notice"), notice)
     write(state_path, json.dumps(state, indent=1, sort_keys=True))
+    write(cache_path, json.dumps(cache, sort_keys=True))
     if forgotten:
         print(f"no longer watched, their news dropped: {', '.join(forgotten)}")
-    print(f"{len(news)} new; {len(state['pending'])} pending in the notice")
+    print(f"{len(news)} new; {len(state['pending'])} pending in the notice; {n_tri} to triage")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())
