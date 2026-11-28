@@ -303,6 +303,10 @@ def ver(s):
 
 
 RUN_MEMO = {}
+# A fine-grained GitHub token with no permissions (public data only), when the
+# inventory holds one: GitHub's unauthenticated allowance, 60 requests an hour,
+# is shared by every client behind the site's public address.
+GITHUB_TOKEN = ""
 
 
 def cache_get(cache, url, extract, headers=None):
@@ -317,6 +321,8 @@ def cache_get(cache, url, extract, headers=None):
 def _cache_get(cache, url, extract, headers=None):
     ent = cache.get(url) or {}
     hdr = {"Accept": "application/vnd.github+json", **(headers or {})}
+    if GITHUB_TOKEN and url.startswith("https://api.github.com/"):
+        hdr["Authorization"] = f"Bearer {GITHUB_TOKEN}"
     if ent.get("etag"):
         hdr["If-None-Match"] = ent["etag"]
     req = urllib.request.Request(url, headers={"User-Agent": "deevnet-update-watch", **hdr})
@@ -1111,6 +1117,8 @@ def main():
     ap.add_argument("--note", default="", help="with --triage: why, in a few words")
     a = ap.parse_args()
     cfg = json.load(open(a.config, encoding="utf-8"))
+    global GITHUB_TOKEN
+    GITHUB_TOKEN = cfg.get("github_token") or ""
     rdir = cfg["report_dir"]
     now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
     state_path = cfg["state"]

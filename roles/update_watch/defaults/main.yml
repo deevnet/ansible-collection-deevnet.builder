@@ -105,7 +105,9 @@ update_watch_eol:
 # Sources are public and read without credentials. Releases come from git
 # ls-remote, which no rate limit counts. Advisories take GitHub's API, which
 # allows 60 unauthenticated requests an hour from the Builder's address, 304s
-# included; a run sends about ten, each repository once.
+# included; a run sends about ten, each repository once. The site's public
+# address is shared, so the allowance may be spent by others:
+# update_watch_github_token gives the watcher its own.
 update_watch_upstreams:
   # The core router's releases are the OPNsense check above; this adds its line's
   # end of life. One entry covers its bundled services (Kea, Unbound, pf).
@@ -178,6 +180,12 @@ update_watch_upstreams:
     # The image the nms VM runs; its tags follow TP-Link's releases.
     releases: {kind: docker-tags, repo: mbentley/omada-controller, tag: '^(\d+\.\d+\.\d+\.\d+)$'}
     line: 2
+
+# A fine-grained GitHub token for the watcher alone, with no permissions: public
+# repositories, read only. Empty: advisories are asked unauthenticated, on an
+# allowance every client behind the site's public address shares, and a run
+# may find it spent (the source then shows "not checked" until a later run).
+update_watch_github_token: ""
 
 # What no feed publishes (switch firmware, BIOS), checked by hand: the
 # inventory lists each with where to look, the latest version found there and

@@ -22,6 +22,7 @@
   },
   "upstreams": {{ update_watch_upstreams | to_json }},
   "hand_checked": {{ update_watch_hand_checked | to_json }},
+  "github_token": {{ update_watch_github_token | to_json }},
   "hand_check_days": {{ update_watch_hand_check_days | int }},
   "eol_warn_days": {{ update_watch_eol_warn_days | int }},
   "cache": {{ (update_watch_home ~ '/http-cache.json') | to_json }},
