@@ -20,19 +20,26 @@ If the tools are missing, the server is not registered: say so, and give
    scans every host (about half a minute) and returns `patch_status` from the new report. Otherwise
    the daily run is enough. If `refresh_updates` fails, say why and give `make update-watch-now`.
 2. **Read the state.** Call `patch_status` (unless `refresh_updates` just returned it),
-   `os_releases` and `security_advisories(min_severity="Important")`. Note `checked_at`.
+   `os_releases`, `security_advisories(min_severity="Important")` and `upstream_releases`. Note
+   `checked_at`. `upstream_releases` is what can't report its own updates (container images, the
+   Omada controller, Deevnet's own releases, switch firmware, BIOS), watched at the source, with
+   each line's end of life and how each finding was triaged.
 3. **Look closer only where it matters.** `host_updates(host, only="critical")` or `only="major"`
    for a host that ranks high; `health_status` if a system did not answer; `discovery_report` for the
    core router, switch or AP versions.
 4. **Rank the findings** in this order, most urgent first:
    1. **A release past or near end of life** (`os_releases` status `past end of life` or `within 90
-      days`). Once a release ends, its security updates stop, so this outranks any single advisory.
-      Give the date and the days left.
-   2. **Critical advisories**, then **Important**: each advisory, the hosts waiting on it, and the
-      packages. A kernel among them means a reboot.
+      days`, and `upstream_releases` `eol` past or within six months). Once a release ends, its
+      security updates stop, so this outranks any single advisory. Give the date and the days left.
+   2. **Critical advisories**, then **Important** (or **high** from GitHub): each advisory, the
+      hosts waiting on it, and the packages, or for an upstream item the release that fixes them
+      all (`fixed_by`). A kernel among them means a reboot.
    3. **Systems that did not answer** either watcher: their state is unknown, not clean.
-   4. **Newer releases of the core router or network devices** (`network` in `patch_status`).
-   5. **The routine backlog**: counts of waiting updates per host, majors named.
+   4. **Newer releases of the core router or network devices** (`network` in `patch_status`), and
+      **upstream releases** not yet triaged: a point release in the running line before a new line.
+      Hand checks due (`hand_checks_due`) go here too.
+   5. **The routine backlog**: counts of waiting updates per host, majors named. Upstream findings
+      already triaged are here, with their outcome.
 5. **Recommend the change for each finding**, by what it is:
 
    | Finding | The change |
@@ -42,6 +49,15 @@ If the tools are missing, the server is not registered: say so, and give
    | Hypervisor packages | One hypervisor at a time, its VMs shut down first: a change record each. Proxmox VE also notifies its own |
    | A new OPNsense point release | The [Core Router Patch](/docs/runbook/substrate/lifecycle/core-router-patch/) runbook, a change record |
    | Omada device firmware | A change record per device, as CHG-0005 and CHG-0006 did |
+   | A container image's point release, or advisories it fixes | A change record raising the pin in the role's defaults (or the inventory), deployed with its role; the catalog row updated in the same change |
+   | A new release line upstream | Evaluation first, as Lifecycle Management requires, then an upgrade change |
+   | An upstream line past end of life | Plan the upgrade or the retirement, with a date, as the Discovery policy's triage says |
+
+6. **Say what to triage.** For each upstream finding without a `triage`, propose the outcome
+   (`patch`, `new-line`, `end-of-life`, `archived`, `advisory` or `nothing`) and give the command:
+   `make update-watch-triage ITEM='<item>' VERSION=<latest, or advisories> OUTCOME=<outcome> NOTE='<why>'`
+   in `ansible-collection-deevnet.builder`. The operator runs it; recording a triage is their call,
+   so never run it for them.
 
 ## The answer
 

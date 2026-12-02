@@ -8,7 +8,10 @@ substrate's watchers already wrote:
   /srv/updates/latest.json   the update watcher's last run (daily): every host's
                              waiting packages, their class (major, minor) and
                              security advisories with severity, and each OS
-                             release's end of life
+                             release's end of life; and (v3) upstream: newer
+                             releases and GitHub advisories at the source for
+                             what can't report its own, end of life of each
+                             line in use, the hand-checked list, and triage
   /srv/health/               the health watcher's last run (every five minutes)
   /srv/discovery/DATE.json   the newest discovery report (make discover)
 
@@ -114,7 +117,18 @@ def patch_status() -> dict:
         if h.get("error"):
             row["error"] = h["error"]
         systems.append(row)
-    return _envelope(data, systems=systems, network=data.get("network", []),
+    up = data.get("upstream") or {}
+    found = up.get("findings") or []
+    upstream = {
+        "behind": sorted({f["host"] for f in found if not f.get("advisories")}),
+        "with_advisories": sorted({f["host"] for f in found if f.get("advisories")}),
+        "to_triage": sum(1 for f in found if not f.get("triage")),
+        "eol_soon_or_past": [e for e in up.get("eol") or [] if e["status"].startswith("past") or
+                             (e.get("days_left") is not None and e["days_left"] <= up.get("eol_warn_days", 183))],
+        "hand_checks_due": up.get("hand_checks_due") or [],
+        "detail": "upstream_releases",
+    } if up else None
+    return _envelope(data, systems=systems, network=data.get("network", []), upstream=upstream,
                      not_answering=data.get("failures", {}), notes=data.get("notes", []),
                      unacknowledged_news=data.get("pending", []))
 
@@ -193,6 +207,54 @@ def os_releases() -> dict:
                      eol_dates_recorded=data.get("eol", {}))
 
 
+def upstream_releases(only: str = "all") -> dict:
+    """What can't report its own updates, watched at the source (Patch Management
+    v3): container images, the Omada controller, Deevnet's own releases, switch
+    firmware and BIOS. For each finding: the item, where it runs, the version
+    running (from the newest discovery report) and the newer release, or the
+    GitHub security advisories affecting it with the release that fixes them
+    all; and how it was triaged, if it was. Also each item's sources and last
+    release seen, the end of life of every line in use, and the hand-checked
+    list with checks due. only: "all", "to_triage", "advisories" or "eol"."""
+    if only not in ("all", "to_triage", "advisories", "eol"):
+        raise ValueError('only must be "all", "to_triage", "advisories" or "eol"')
+    data = _read_updates()
+    up = data.get("upstream")
+    if not up:
+        raise ValueError("this update report has no upstream section: the watcher predates "
+                         "Patch Management v3 (make update-watch in deevnet.builder)")
+    found = up.get("findings") or []
+    sev = {"critical": 0, "high": 1, "medium": 2, "moderate": 2, "low": 3}
+    rows = []
+    for f in found:
+        r = {"item": f["host"], "hosts": f.get("hosts") or [f["host"]], "running": f.get("current"),
+             "kind": f.get("kind"), "triage": f.get("triage")}
+        if f.get("advisories"):
+            r.update(finding="advisories", fixed_by=f.get("fix"),
+                     advisories=[{k: a.get(k) for k in ("id", "severity", "summary", "url", "fixed", "affected")}
+                                 for a in f["advisories"]])
+            r["worst"] = min((a.get("severity") or "unrated" for a in f["advisories"]),
+                             key=lambda x: sev.get(x, 9))
+        else:
+            r.update(finding="release", latest=f.get("latest"))
+        rows.append(r)
+    if only == "to_triage":
+        rows = [r for r in rows if not r["triage"]]
+    elif only == "advisories":
+        rows = [r for r in rows if r["finding"] == "advisories"]
+    rows.sort(key=lambda r: (r["finding"] != "advisories", sev.get(r.get("worst"), 9), r["item"]))
+    eol = sorted(up.get("eol") or [], key=lambda e: (e.get("days_left") is None, e.get("days_left") or 0))
+    if only == "eol":
+        return _envelope(data, only=only, eol=eol, eol_warn_days=up.get("eol_warn_days"))
+    return _envelope(data, only=only, discovery_report=up.get("discovery_report"), count=len(rows),
+                     findings=rows, eol=eol, eol_warn_days=up.get("eol_warn_days"),
+                     items=up.get("items") or [], hand_checked=up.get("hand_checked") or [],
+                     hand_checks_due=up.get("hand_checks_due") or [],
+                     triage_outcomes=up.get("triage_outcomes") or {},
+                     how_to_triage="make update-watch-triage ITEM=<item> VERSION=<latest, or 'advisories'> "
+                                   "OUTCOME=<outcome> NOTE=<why> (deevnet.builder, as the operator)")
+
+
 def health_status() -> dict:
     """The health watcher's last run (every five minutes): every check and its
     result, what is raised now (the Builder's login banner), and the last raised
@@ -255,7 +317,8 @@ def refresh_updates() -> dict:
     return {"refreshed": True, "previous_checked_at": before, **status}
 
 
-READ_TOOLS = [patch_status, host_updates, security_advisories, os_releases, health_status, discovery_report]
+READ_TOOLS = [patch_status, host_updates, security_advisories, os_releases, upstream_releases, health_status,
+              discovery_report]
 
 
 # --- Serving ---------------------------------------------------------------------
@@ -292,7 +355,8 @@ async def _self_test():
             "--discovery", ARGS.discovery, "--refresh-unit", ARGS.refresh_unit]
     params = StdioServerParameters(command=sys.executable, args=argv)
     calls = [("patch_status", {}), ("os_releases", {}), ("security_advisories", {"min_severity": "Critical"}),
-             ("host_updates", {"host": ARGS.test_host, "only": "critical"}), ("health_status", {}),
+             ("host_updates", {"host": ARGS.test_host, "only": "critical"}), ("upstream_releases", {}),
+             ("health_status", {}),
              ("discovery_report", {}), ("host_updates", {"host": "no-such-host"})]
     if ARGS.refresh:
         calls.append(("refresh_updates", {}))
@@ -326,12 +390,16 @@ def _gist(name, text):
     if name == "refresh_updates":
         return f"{len(d['systems'])} systems, checked {d['previous_checked_at']} -> {d['checked_at']}"
     if name == "os_releases":
+        if not d["releases"]:
+            return "no hosts in the report"
         r = d["releases"][0]
         return f"soonest: {r.get('host')} {r.get('os_release')} ends {r.get('os_eol')} ({r.get('days_left')} days)"
     if name == "security_advisories":
         return f"{d['count']} at or above {d['min_severity']}"
     if name == "host_updates":
         return f"{d['host']}: {d['count']} {d['only']}"
+    if name == "upstream_releases":
+        return f"{d['count']} findings, {sum(1 for f in d['findings'] if not f['triage'])} to triage"
     if name == "health_status":
         return (d.get("last_run") or "").splitlines()[0] if d.get("last_run") else "no run"
     if name == "discovery_report":

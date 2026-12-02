@@ -1,5 +1,5 @@
 ---
-# update_watch - the daily update watcher on the Builder (Patch Management v2).
+# update_watch - the daily update watcher on the Builder (Patch Management v2, v3).
 #
 # Once a day it asks every substrate host what updates it has waiting, asks the
 # Omada controller about its devices' firmware, compares OPNsense's published
@@ -65,7 +65,7 @@ update_watch_omada_client_secret: ""
 
 # The core router, watched upstream: OPNsense's release tags, against the
 # version in the newest discovery report.
-update_watch_opnsense_tags_url: https://api.github.com/repos/opnsense/core/tags?per_page=50
+update_watch_opnsense_repo: opnsense/core
 update_watch_discovery_dir: /srv/discovery
 # Discovery runs as the operator on the control node (the Builder), so the
 # directory stays theirs; the watcher reads it through its group (setgid).
@@ -82,6 +82,121 @@ update_watch_eol:
   "Fedora Linux 43": "2026-12-09"
   "Fedora Linux 44": "2027-06-02"
   "Fedora Linux 45": "2027-12-08"
+
+# --- Upstream (Patch Management v3) -------------------------------------------------
+#
+# What can't report its own updates is watched at the source. Each entry names a
+# Software Catalog item as the discovery report names it (its "item"), and the
+# running version is what discovery last observed there, never the pin. The
+# catalog's Release source and Advisory source columns say the same in prose.
+#
+#   releases:   {kind: git-tags|docker-tags|endoflife, repo or product, tag:
+#               regex whose first group is the version; the default, an optional
+#               "v" and dotted numbers alone, leaves pre-releases out}
+#   observed:   regex for the version in what discovery saw (first group)
+#   line:       fields that make a release line (2: 2.6 and 2.7 are separate
+#               lines; 1: semver majors; 0: no lines). Newer in the line is a
+#               patch; a newer line goes to Evaluation.
+#   advisories: {repo}: the repository's GitHub security advisories, reported
+#               when they affect the running version
+#   eol:        {product, line}: endoflife.date; {date, source}: a date from the
+#               vendor; {after, source}: end of life once that line ships
+#
+# Sources are public and read without credentials. Releases come from git
+# ls-remote, which no rate limit counts. Advisories take GitHub's API, which
+# allows 60 unauthenticated requests an hour from the Builder's address, 304s
+# included; a run sends about ten, each repository once. The site's public
+# address is shared, so the allowance may be spent by others:
+# update_watch_github_token gives the watcher its own.
+update_watch_upstreams:
+  # The core router's releases are the OPNsense check above; this adds its line's
+  # end of life. One entry covers its bundled services (Kea, Unbound, pf).
+  - item: OPNsense
+    eol: {product: opnsense, line: 2}
+  - item: Proxmox VE
+    eol: {product: proxmox-ve, line: 1}
+  - item: Debian
+    eol: {product: debian, line: 1}
+  - item: Fedora Server
+    eol: {product: fedora, line: 1}
+  - item: Fedora Workstation
+    eol: {product: fedora, line: 1}
+  - item: OpenBao
+    releases: {kind: git-tags, repo: openbao/openbao}
+    line: 2
+    advisories: {repo: openbao/openbao}
+    eol: {product: openbao, line: 2}
+  - item: PowerDNS Authoritative
+    releases: {kind: git-tags, repo: PowerDNS/pdns, tag: '^auth-(\d+\.\d+\.\d+)$'}
+    line: 2
+    # PowerDNS publishes its own: "4.9 will only receive critical updates; it
+    # will be end of life after PowerDNS Authoritative Server 5.2 is released."
+    # (doc.powerdns.com/authoritative/appendices/EOL.html, read 2026-11-28).
+    # Its advisories are on that site, not GitHub.
+    eol: {after: "5.2", line: 2, source: doc.powerdns.com/authoritative/appendices/EOL.html}
+  - item: PostgreSQL
+    releases: {kind: endoflife, product: postgresql}
+    line: 1
+    eol: {product: postgresql, line: 1}
+  - item: Deevnet API
+    releases: {kind: git-tags, repo: deevnet/deevnet-provisioning-api}
+  - item: MQTT log bridge
+    releases: {kind: git-tags, repo: deevnet/deevnet-log-bridge}
+  - item: Silo
+    releases: {kind: git-tags, repo: pgsty/silo, tag: '^RELEASE\.(\d{4}-\d{2}-\d{2})T'}
+    observed: 'RELEASE\.(\d{4}-\d{2}-\d{2})T'
+    line: 0
+    advisories: {repo: pgsty/silo}
+  - item: VerneMQ
+    releases: {kind: git-tags, repo: vernemq/vernemq}
+    advisories: {repo: vernemq/vernemq}
+  - item: VictoriaLogs
+    releases: {kind: git-tags, repo: VictoriaMetrics/VictoriaLogs}
+    advisories: {repo: VictoriaMetrics/VictoriaLogs}
+  - item: vmauth
+    releases: {kind: git-tags, repo: VictoriaMetrics/VictoriaMetrics}
+    advisories: {repo: VictoriaMetrics/VictoriaMetrics}
+  - item: VictoriaMetrics cluster
+    releases: {kind: git-tags, repo: VictoriaMetrics/VictoriaMetrics}
+    advisories: {repo: VictoriaMetrics/VictoriaMetrics}
+  - item: Alertmanager
+    releases: {kind: git-tags, repo: prometheus/alertmanager}
+    advisories: {repo: prometheus/alertmanager}
+  - item: ntfy
+    releases: {kind: git-tags, repo: binwiederhier/ntfy}
+    advisories: {repo: binwiederhier/ntfy}
+  - item: Grafana OSS
+    releases: {kind: git-tags, repo: grafana/grafana}
+    line: 2
+    advisories: {repo: grafana/grafana}
+    eol: {product: grafana, line: 2}
+  - item: nginx
+    # Odd minors are mainline, even are stable: each is its own line. Its
+    # advisories are on nginx.org, not GitHub.
+    releases: {kind: git-tags, repo: nginx/nginx, tag: '^release-(\d+\.\d+\.\d+)$'}
+    line: 2
+    eol: {product: nginx, line: 2}
+  - item: Omada Software Controller
+    # The image the nms VM runs; its tags follow TP-Link's releases.
+    releases: {kind: docker-tags, repo: mbentley/omada-controller, tag: '^(\d+\.\d+\.\d+\.\d+)$'}
+    line: 2
+
+# A fine-grained GitHub token for the watcher alone, with no permissions: public
+# repositories, read only. Empty: advisories are asked unauthenticated, on an
+# allowance every client behind the site's public address shares, and a run
+# may find it spent (the source then shows "not checked" until a later run).
+update_watch_github_token: ""
+
+# What no feed publishes (switch firmware, BIOS), checked by hand: the
+# inventory lists each with where to look, the latest version found there and
+# the day it was looked. The watcher compares that latest with what discovery
+# saw, and says when a check is older than update_watch_hand_check_days.
+#   {item, host, url, latest, checked: YYYY-MM-DD, observed: regex}
+update_watch_hand_checked: []
+update_watch_hand_check_days: 30
+
+# A line in use is news this many days before its end of life (six months).
+update_watch_eol_warn_days: 183
 
 # When it runs.
 update_watch_calendar: daily
