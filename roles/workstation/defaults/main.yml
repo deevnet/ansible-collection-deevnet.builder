@@ -107,3 +107,9 @@ workstation_agent_files:
   - { src: tmux.conf, dest: .tmux.conf, mode: "0644" }
   - { src: ssh_rc, dest: .ssh/rc, mode: "0644" }
   - { src: tmux-ssh-agent.sh, dest: .bashrc.d/tmux-ssh-agent.sh, mode: "0644" }
+
+# Build caches under /srv (operator_env.yml). /home is a fixed 60 GB volume
+# and /srv holds the rest of the disk, so each dev user's Podman image store and
+# Go caches live in <root>/<user>, not their home. Empty leaves both where the
+# tools put them by default.
+workstation_cache_root: /srv/cache
