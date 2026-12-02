@@ -57,3 +57,103 @@
   loop: "{{ dev_users | default([]) }}"
   loop_control:
     label: "{{ item.name }}"
+
+# --- Build caches under /srv ---
+# Podman's image store and Go's module and build caches are what filled the
+# 20 GB /home of the last Builder (builder-upkeep). Each dev user gets
+# <workstation_cache_root>/<user>, and both tools are pointed there by their own
+# per-user config, so nothing depends on the shell. Moving an existing store is
+# a one-off by hand (the Builder Upkeep plan says how); this only configures.
+- name: Ensure the cache root exists
+  become: true
+  ansible.builtin.file:
+    path: "{{ workstation_cache_root }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: workstation_cache_root | length > 0
+
+- name: Ensure each dev user's cache directories exist
+  become: true
+  ansible.builtin.file:
+    path: "{{ workstation_cache_root }}/{{ item.0.name }}{{ item.1 }}"
+    state: directory
+    owner: "{{ item.0.name }}"
+    group: "{{ item.0.primary_group | default(item.0.name) }}"
+    mode: "0700"
+  loop: "{{ (dev_users | default([])) | product(['', '/containers', '/go', '/go-build']) | list }}"
+  loop_control:
+    label: "{{ item.0.name }}{{ item.1 }}"
+  when: workstation_cache_root | length > 0
+
+# A rootless store outside the home must be labelled as the home's is, or
+# containers cannot read their layers: the same equivalence Podman's docs give
+# for moving a store.
+- name: Label each dev user's container store as their home's
+  become: true
+  ansible.builtin.shell: |
+    set -euo pipefail
+    store='{{ workstation_cache_root }}/{{ item.name }}/containers'
+    home='{{ item.home | default('/home/' + item.name) }}/.local/share/containers'
+    local_rules=$(semanage fcontext -l -C)
+    if ! grep -qxF "$store = $home" <<<"$local_rules"; then
+      semanage fcontext -a -e "$home" "$store"
+      echo LABEL_ADDED
+    fi
+    restorecon -R "$store"
+  args:
+    executable: /bin/bash
+  register: workstation_store_label
+  changed_when: "'LABEL_ADDED' in workstation_store_label.stdout"
+  loop: "{{ dev_users | default([]) }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: workstation_cache_root | length > 0
+
+# No mode: a directory that already exists keeps its own.
+- name: Ensure each dev user's config directories exist
+  become: true
+  ansible.builtin.file:
+    path: "{{ item.0.home | default('/home/' + item.0.name) }}/{{ item.1 }}"
+    state: directory
+    owner: "{{ item.0.name }}"
+    group: "{{ item.0.primary_group | default(item.0.name) }}"
+  loop: "{{ (dev_users | default([])) | product(['.config', '.config/containers', '.config/go']) | list }}"
+  loop_control:
+    label: "{{ item.0.name }}: {{ item.1 }}"
+  when: workstation_cache_root | length > 0
+
+- name: Point each dev user's Podman store at the cache
+  become: true
+  ansible.builtin.copy:
+    dest: "{{ item.home | default('/home/' + item.name) }}/.config/containers/storage.conf"
+    owner: "{{ item.name }}"
+    group: "{{ item.primary_group | default(item.name) }}"
+    mode: "0644"
+    content: |
+      # Managed by deevnet.builder (workstation role): the store lives under
+      # {{ workstation_cache_root }}, not /home.
+      [storage]
+      driver = "overlay"
+      graphroot = "{{ workstation_cache_root }}/{{ item.name }}/containers/storage"
+  loop: "{{ dev_users | default([]) }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: workstation_cache_root | length > 0
+
+# The file `go env -w` writes, so `go env -u` and `go env -w` still work on top.
+- name: Point each dev user's Go caches at the cache
+  become: true
+  ansible.builtin.lineinfile:
+    path: "{{ item.0.home | default('/home/' + item.0.name) }}/.config/go/env"
+    regexp: "^{{ item.1.key }}="
+    line: "{{ item.1.key }}={{ workstation_cache_root }}/{{ item.0.name }}/{{ item.1.dir }}"
+    create: true
+    owner: "{{ item.0.name }}"
+    group: "{{ item.0.primary_group | default(item.0.name) }}"
+    mode: "0644"
+  loop: "{{ (dev_users | default([])) | product([{'key': 'GOPATH', 'dir': 'go'}, {'key': 'GOCACHE', 'dir': 'go-build'}]) | list }}"
+  loop_control:
+    label: "{{ item.0.name }}: {{ item.1.key }}"
+  when: workstation_cache_root | length > 0
