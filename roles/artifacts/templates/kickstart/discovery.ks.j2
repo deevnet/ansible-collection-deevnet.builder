@@ -1,0 +1,30 @@
+# Discovery boot - Managed by Ansible - DO NOT EDIT MANUALLY
+#
+# NOT AN INSTALL. A node PXE-boots the Fedora installer with this kickstart
+# and `inst.sshd` to have its hardware read, before it is declared in full:
+# every NIC with its MAC (wired and wireless), every disk with its
+# /dev/disk/by-id names, and the BIOS. playbooks/discover-hardware.yml then
+# logs in as root and gathers them.
+#
+# It never touches a disk. There is no partitioning, no install target and no
+# packages here, and %pre never returns, so Anaconda never gets past it. The
+# node stays in the installer's RAM-only environment until the play (or the
+# operator) powers it off.
+
+text
+
+%pre --log=/tmp/discovery-pre.log
+set -x
+
+# Let the Builder in: root in the installer environment, with a_autoprov's key
+# from the same artifact server that served this kickstart.
+install -d -m 0700 /root/.ssh
+curl --connect-timeout 10 --max-time 30 -fsSL \
+  "{{ bootstrap_artifact_server }}/keys/ssh/a_autoprov_rsa.pub" \
+  -o /root/.ssh/authorized_keys
+chmod 0600 /root/.ssh/authorized_keys
+
+# Hold here for good. Anaconda runs nothing past %pre while this waits, so no
+# install can start, even if the play is never run.
+while :; do sleep 3600; done
+%end

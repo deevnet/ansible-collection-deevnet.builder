@@ -1,4 +1,4 @@
-.PHONY: help default host-keys host-keys-install pve-nag deps deps-force build check install-dev install-user rebuild apply list \
+.PHONY: help default host-keys host-keys-install discover-hw pve-nag deps deps-force build check install-dev install-user rebuild apply list \
         publish clean-deps clean-project deep-clean all bootstrap-auth core-auth \
         update-watch update-watch-now update-watch-show update-watch-dry-run update-watch-ack update-watch-triage \
         health-watch health-watch-now health-watch-dry-run \
@@ -72,6 +72,9 @@ help:
 "" \
 "  core-auth" \
 "      Transition to core router-authoritative mode (TFTP only on bootstrap)" \
+"" \
+"  discover-hw LIMIT=<host> [OFF=1]" \
+"      Read a node's NICs, disks and BIOS from the PXE discovery boot (writes no disk)" \
 "" \
 "  pve-nag" \
 "      Turn off the Proxmox web UI subscription popup on every hypervisor" \
@@ -207,6 +210,16 @@ bootstrap-auth: install-dev
 core-auth: install-dev
 	@ANSIBLE_COLLECTIONS_PATH="$(PROJECT_COLLECTIONS_PATH):$(USER_COLLECTIONS_PATH)" \
 	  ansible-playbook playbooks/core-authoritative.yml
+
+# ---------- Hardware discovery ----------
+# Read a node's NICs, disks and BIOS while it sits in the discovery boot
+# (kickstart/discovery.ks: the Fedora installer held in %pre, no disk written).
+# OFF=1 powers it off after. Report in ~/discovery/<host>.yml, outside git.
+discover-hw: install-dev
+	@test -n "$(LIMIT)" || { echo "usage: make discover-hw LIMIT=<host> [OFF=1]" >&2; exit 2; }
+	@ANSIBLE_COLLECTIONS_PATH="$(PROJECT_COLLECTIONS_PATH):$(USER_COLLECTIONS_PATH)" \
+	  ansible-playbook playbooks/discover-hardware.yml --limit '$(LIMIT)' \
+	  $(if $(OFF),-e discovery_poweroff=true,)
 
 # ---------- Proxmox ----------
 pve-nag: install-dev
