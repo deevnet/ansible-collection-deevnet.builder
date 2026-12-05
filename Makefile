@@ -80,7 +80,7 @@ help:
 "      Install Proxmox hands-free over PXE (ERASES the OS disk), then bootstrap it" \
 "  hypervisor-disarm NODE=<host>" \
 "      Put a node's PXE entry back to booting its disk (after an interrupted install)" \
-"  hypervisor-bootstrap LIMIT=<host>" \
+"  hypervisor-bootstrap LIMIT=<host> [ALLOW_CREATE=1]" \
 "      First contact with a freshly installed hypervisor, as root (repos, packages, WoL, boot order)" \
 "" \
 "  pve-nag" \
@@ -230,11 +230,13 @@ discover-hw: install-dev
 
 # ---------- Proxmox ----------
 # First contact with a freshly installed hypervisor, as root: repos, packages,
-# Wake-on-LAN, UEFI boot order, root password, then the automation account.
+# Wake-on-LAN, UEFI boot order, root password, the automation account, then
+# the data disk's storage. ALLOW_CREATE=1 creates its volume group (blank disk).
 hypervisor-bootstrap: install-dev
 	@test -n "$(LIMIT)" || { echo "usage: make hypervisor-bootstrap LIMIT=<host>" >&2; exit 2; }
 	@ANSIBLE_COLLECTIONS_PATH="$(PROJECT_COLLECTIONS_PATH):$(USER_COLLECTIONS_PATH)" \
-	  ansible-playbook playbooks/hypervisor-bootstrap.yml --limit '$(LIMIT)'
+	  ansible-playbook playbooks/hypervisor-bootstrap.yml --limit '$(LIMIT)' \
+	  $(if $(ALLOW_CREATE),-e proxmox_node_storage_allow_create=true,)
 
 # Install Proxmox on a hypervisor hands-free over PXE. ERASES ITS OS DISK.
 # Builds the node's installer in deevnet-image-factory (NO_BUILD=1 skips),
