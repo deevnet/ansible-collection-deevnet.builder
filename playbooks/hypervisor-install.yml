@@ -13,15 +13,25 @@
 # (bootstrap_grub_mac_configs, local_boot: true) except while this play has
 # it ARMED. The play
 #   1. publishes the installer under <http root>/pve-install/<node>/
-#   2. arms the per-MAC GRUB file: kernel, initrd and the ISO (as a second
-#      initrd named proxmox.iso, which PVE 9's PXE boot needs) over HTTP
+#   2. arms the per-MAC GRUB file: the kernel and initrd-iso.img over HTTP.
+#      initrd-iso.img is the installer's initrd with the ISO joined on as
+#      /proxmox.iso (built by the factory): Fedora's UEFI GRUB has no
+#      `newc:` to add the ISO as a second initrd
 #   3. wakes the node (Wake-on-LAN) and waits until nginx has sent it the
-#      whole ISO: from then on the installer runs from the node's RAM
+#      whole initrd: from then on the installer runs from the node's RAM
 #   4. DISARMS the GRUB file, always, even if a step above failed
 #   5. keeps sending Wake-on-LAN until root answers SSH on the installed
 #      node: the installer powers the node off when done (answer
 #      reboot-mode = "power-off"), and a packet to a running node does
 #      nothing, so the next one boots the disk
+#
+# A run interrupted before step 4 leaves the node ARMED: disarm it with
+#   make hypervisor-disarm NODE=<host>
+#
+# GRUB needs one contiguous block of about 1.8 GB for the initrd. From a cold
+# start it gets one; after repeated warm restarts the firmware's memory map can
+# be too fragmented ("couldn't allocate initrd") and GRUB fails until the node
+# is powered off and started again. The play only wakes a node that is off.
 #
 # The node must be powered off to start (WoL cannot wake a running node).
 # hypervisor_install_poweroff=true (make POWEROFF=1) shuts a running one down
@@ -45,7 +55,9 @@
     hypervisor_install_http_dir: "pve-install/{{ inventory_hostname }}"
     hypervisor_install_access_log: /var/log/nginx/artifacts.access.log
     hypervisor_install_poweroff: false
-    # GRUB's HTTP is slow; 1.7 GB can take several minutes.
+    # Only write the disarmed GRUB file, and stop (make hypervisor-disarm).
+    hypervisor_install_disarm_only: false
+    # GRUB's HTTP can be slow; 1.8 GB can take several minutes.
     hypervisor_install_fetch_timeout: 1800
     # From disarming to root answering SSH on the installed node.
     hypervisor_install_timeout: 3600
@@ -72,8 +84,36 @@
 
       set default=0
       set timeout=0
+    _grub_disarmed: |
+      {{ _grub_header }}
+      # Disarmed: hand back to the firmware, which boots the next entry (the disk).
+      menuentry "Boot from local disk" {
+          exit
+      }
 
   pre_tasks:
+    - name: Disarm only
+      when: hypervisor_install_disarm_only | bool
+      block:
+        - name: Check one node is named
+          ansible.builtin.assert:
+            that:
+              - ansible_limit is defined
+              - ansible_play_hosts_all | length == 1
+            fail_msg: "Name one node: make hypervisor-disarm NODE=<host>"
+            quiet: true
+
+        - name: DISARM the node's PXE entry (boot the local disk)
+          ansible.builtin.copy:
+            dest: "{{ item }}"
+            mode: "0644"
+            content: "{{ _grub_disarmed }}"
+          loop: "{{ _grub_files }}"
+          become: true
+
+        - name: Stop here
+          ansible.builtin.meta: end_play
+
     - name: Refuse to run without exactly one node and its CONFIRM
       ansible.builtin.assert:
         that:
@@ -116,7 +156,7 @@
     - name: Check the vmlinuz and initrd are there
       ansible.builtin.stat:
         path: "{{ hypervisor_install_src }}/{{ item }}"
-      loop: [vmlinuz, initrd.img]
+      loop: [vmlinuz, initrd-iso.img]
       register: _parts
       failed_when: not _parts.stat.exists
 
@@ -197,26 +237,26 @@
         mode: "0644"
       loop:
         - {src: "{{ hypervisor_install_src }}/vmlinuz", dest: vmlinuz}
-        - {src: "{{ hypervisor_install_src }}/initrd.img", dest: initrd.img}
-        - {src: "{{ _isos.files[0].path }}", dest: proxmox.iso}
+        - {src: "{{ hypervisor_install_src }}/initrd-iso.img", dest: initrd-iso.img}
       loop_control:
         label: "{{ item.dest }}"
       become: true
       # A dry run has no directory to copy into; carry on to show the GRUB files.
       ignore_errors: "{{ ansible_check_mode }}"
 
-    - name: Read the published ISO's size
+    - name: Read the published initrd's size
       ansible.builtin.stat:
-        path: "{{ hypervisor_install_http_root }}/{{ hypervisor_install_http_dir }}/proxmox.iso"
+        path: "{{ hypervisor_install_http_root }}/{{ hypervisor_install_http_dir }}/initrd-iso.img"
         get_checksum: false
       register: _iso
 
-    - name: Check the published ISO is whole
+    - name: Check the published initrd is whole and holds the ISO
       ansible.builtin.assert:
         that:
           - _iso.stat.exists
-          - _iso.stat.size == _isos.files[0].size
-        fail_msg: "The published proxmox.iso does not match {{ _isos.files[0].path }}"
+          - _iso.stat.size == _parts.results[1].stat.size
+          - _iso.stat.size > _isos.files[0].size
+        fail_msg: "The published initrd-iso.img does not match {{ hypervisor_install_src }}/initrd-iso.img"
         quiet: true
       when: not ansible_check_mode
 
@@ -236,34 +276,36 @@
             mode: "0644"
             content: |
               {{ _grub_header }}
-              # ARMED by make hypervisor-install. Disarmed as soon as the ISO is sent.
+              # ARMED by make hypervisor-install. Disarmed as soon as the initrd is sent.
+              # Disarm by hand: make hypervisor-disarm NODE={{ inventory_hostname }}
               menuentry "Install Proxmox VE on {{ inventory_hostname }} (erases its OS disk)" {
-                  echo "Loading the Proxmox installer for {{ inventory_hostname }} over HTTP..."
                   linux {{ _http }}/vmlinuz {{ hypervisor_install_kernel_args }}
-                  initrd {{ _http }}/initrd.img newc:proxmox.iso:{{ _http }}/proxmox.iso
+                  initrd {{ _http }}/initrd-iso.img
               }
           loop: "{{ _grub_files }}"
           become: true
 
-        # Wakes the node, then counts the ISO bytes nginx has sent to it since
-        # the play started (GRUB may fetch in ranges). Waking again each round
-        # is harmless: a running node ignores the packet.
-        - name: Wake the node and wait until it has the whole ISO
+        # Wakes the node, then reads the largest single transfer of the initrd
+        # nginx has made to it since the play started. Not a sum: a boot that
+        # fails partway leaves partial transfers, which must not add up to a
+        # whole one. Waking again each round is harmless: a running node
+        # ignores the packet.
+        - name: Wake the node and wait until it has the whole installer
           ansible.builtin.shell:
             executable: /bin/bash
             cmd: |
               set -o pipefail
               "$WOL" "$MAC" "$IP" >/dev/null
               tail -c +"$OFFSET" "$LOG" | awk -v ip="$IP" -v path="$ISO_PATH" '
-                $1 == ip && $7 == path && ($9 == 200 || $9 == 206) { sent += $10 }
-                END { print sent + 0 }'
+                $1 == ip && $7 == path && $9 == 200 && $10 + 0 > best + 0 { best = $10 }
+                END { print best + 0 }'
           environment:
             WOL: "{{ _wol }}"
             MAC: "{{ _mac }}"
             IP: "{{ _ip }}"
             LOG: "{{ hypervisor_install_access_log }}"
             OFFSET: "{{ _log.stat.size + 1 }}"
-            ISO_PATH: "/{{ hypervisor_install_http_dir }}/proxmox.iso"
+            ISO_PATH: "/{{ hypervisor_install_http_dir }}/initrd-iso.img"
           register: _sent
           until: _sent.stdout | int >= _iso.stat.size
           retries: "{{ (hypervisor_install_fetch_timeout | int / 15) | int }}"
@@ -277,12 +319,7 @@
           ansible.builtin.copy:
             dest: "{{ item }}"
             mode: "0644"
-            content: |
-              {{ _grub_header }}
-              # Disarmed: hand back to the firmware, which boots the next entry (the disk).
-              menuentry "Boot from local disk" {
-                  exit
-              }
+            content: "{{ _grub_disarmed }}"
           loop: "{{ _grub_files }}"
           become: true
 
