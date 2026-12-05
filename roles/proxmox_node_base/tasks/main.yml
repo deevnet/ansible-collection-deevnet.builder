@@ -70,3 +70,18 @@
     validate: "visudo -cf %s"
   become: true
   when: proxmox_node_base_manage_user | bool
+
+# Root's password, for the console and the web UI (root@pam), from the node's
+# vault (vault_pve_root_password_hash, a SHA-512 crypt hash; the inventory's
+# scripts/set-root-password-hash.sh writes it). A node installed hands-free
+# starts with root locked; one with no hash in its vault keeps whatever root
+# has. Apply it alone: site.yml --limit <hosts> --tags root-password.
+- name: Set root's password from the vault
+  ansible.builtin.user:
+    name: root
+    password: "{{ proxmox_node_base_root_password_hash }}"
+    update_password: always
+  no_log: true
+  become: true
+  when: proxmox_node_base_root_password_hash | length > 0
+  tags: [root-password]

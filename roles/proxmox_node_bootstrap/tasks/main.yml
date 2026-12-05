@@ -112,14 +112,3 @@
   register: _bootorder
   changed_when: _bootorder.stdout is match('changed')
   when: proxmox_node_pxe_first | bool
-
-# --- Root password ------------------------------------------------------------
-# Installed locked (the install media hold no secret). Set here from the
-# node's vault, for the console and the web UI.
-- name: Set root's password from the vault
-  ansible.builtin.user:
-    name: root
-    password: "{{ proxmox_node_bootstrap_root_password_hash }}"
-    update_password: always
-  no_log: true
-  when: proxmox_node_bootstrap_root_password_hash | length > 0

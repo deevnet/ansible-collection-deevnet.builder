@@ -26,3 +26,6 @@ proxmox_node_base_fqdn: "{{ proxmox_node }}.{{ deevnet_substrate }}.{{ deevnet_r
 proxmox_node_base_user: a_autoprov
 proxmox_node_base_uid: 1000
 proxmox_node_base_manage_user: true
+
+# Root's password hash, from the node's vault. Empty: root is left as it is.
+proxmox_node_base_root_password_hash: "{{ vault_pve_root_password_hash | default('') }}"
