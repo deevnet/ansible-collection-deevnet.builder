@@ -7,6 +7,9 @@
 #     image_name: "VyOS Rolling"
 #     dest_subdir: "fedora/44"
 #     boot_options: "boot=live noautologin fetch=..."
+#   - hostname: dv02hyp003p01      # or boot the local disk (disarmed):
+#     mac: "E4:54:E8:74:49:98"
+#     local_boot: true
 
 # An entry whose MAC renders empty means the host has no allocated identity yet
 # (mgmt_vm.vmid still 0, so deevnet_assigned_mac is undefined). Rendering it
