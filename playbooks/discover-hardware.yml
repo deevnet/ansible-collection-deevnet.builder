@@ -12,6 +12,9 @@
 #   make discover-hw LIMIT=dv02hyp003p01            # node stays up
 #   make discover-hw LIMIT=dv02hyp003p01 OFF=1      # and is powered off after
 #
+# Nothing runs Python on the node (the installer's is trimmed): it is read
+# with `raw` shell and parsed here.
+#
 # The node needs a DHCP reservation and a per-MAC boot entry pointing at the
 # discovery boot (bootstrap_grub_mac_configs). The installer loads in a few
 # minutes; the play waits for it.
@@ -39,27 +42,46 @@
       run_once: true
 
   tasks:
+    # The installer's Python is trimmed (no cp437 codec, which Ansible's zipped
+    # modules need), so nothing here runs a module on the node: it is read with
+    # `raw` shell commands and parsed on the Builder.
     - name: Wait for the discovery boot to answer SSH
-      ansible.builtin.wait_for_connection:
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: 22
         timeout: "{{ discovery_wait_timeout }}"
-        sleep: 10
+      delegate_to: localhost
 
     - name: Refuse anything that is not the discovery boot
-      ansible.builtin.stat:
-        path: /tmp/discovery-pre.log
-      register: _discovery_marker
-      failed_when: not _discovery_marker.stat.exists
+      ansible.builtin.raw: test -f /tmp/discovery-pre.log
+      changed_when: false
 
-    - name: Gather hardware facts
-      ansible.builtin.setup:
-        gather_subset: [hardware, network, '!facter', '!ohai']
-
-    - name: Find the wireless NICs
-      ansible.builtin.shell: |
+    # One line per fact. A MAC is the NIC's permanent address (`permaddr`):
+    # the installer randomizes the wireless MAC, so the live one is not the
+    # card's.
+    - name: Read NICs, disks and BIOS
+      ansible.builtin.raw: |
         for d in /sys/class/net/*; do
-          if [ -d "$d/wireless" ] || [ -e "$d/phy80211" ]; then basename "$d"; fi
+          n=${d##*/}; [ "$n" = lo ] && continue
+          mac=$(cat "$d/address")
+          perm=$(ip -d link show "$n" | grep -o 'permaddr [0-9a-f:]*' | cut -d' ' -f2)
+          wl=n; { [ -d "$d/wireless" ] || [ -e "$d/phy80211" ]; } && wl=y
+          echo "NIC $n ${perm:-$mac} $wl $(cat "$d/operstate") $(ip -4 -o addr show "$n" | awk '{print $4}' | head -1)"
         done
-      register: _wireless
+        lsblk -d -n -b -e 7 -o NAME,SIZE,ROTA,TYPE,TRAN,MODEL | while read -r name size rota type tran model; do
+          [ "$type" = disk ] || continue
+          case "$name" in zram*) continue ;; esac
+          echo "DISK $name $size $rota $tran $model"
+          echo "SER $name $(udevadm info --query=property --name="/dev/$name" | sed -n 's/^ID_SERIAL=//p')"
+        done
+        for l in /dev/disk/by-id/*; do
+          case "$l" in *-part*) continue ;; esac
+          echo "ID ${l##*/} $(basename "$(readlink "$l")")"
+        done
+        for f in sys_vendor product_name product_serial bios_version bios_date; do
+          echo "DMI $f $(cat /sys/class/dmi/id/$f 2>/dev/null)"
+        done
+      register: _raw
       changed_when: false
 
     - name: Build the report
@@ -68,47 +90,47 @@
           host: "{{ inventory_hostname }}"
           discovered: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
           system:
-            vendor: "{{ ansible_system_vendor | default('') }}"
-            product: "{{ ansible_product_name | default('') }}"
-            serial: "{{ ansible_product_serial | default('') }}"
-            bios_version: "{{ ansible_bios_version | default('') }}"
-            bios_date: "{{ ansible_bios_date | default('') }}"
-            cpu: "{{ ansible_processor[2] | default('') }}"
-            cpus: "{{ ansible_processor_vcpus | default('') }}"
-            memory_mb: "{{ ansible_memtotal_mb | default('') }}"
-          nics: "{{ _nics }}"
-          disks: "{{ _disks }}"
+            vendor: "{{ _dmi.sys_vendor | default('') }}"
+            product: "{{ _dmi.product_name | default('') }}"
+            serial: "{{ _dmi.product_serial | default('') }}"
+            bios_version: "{{ _dmi.bios_version | default('') }}"
+            bios_date: "{{ _dmi.bios_date | default('') }}"
+          nics: "{{ _nics | from_json }}"
+          disks: "{{ _disks | from_json }}"
       vars:
-        _names: "{{ ansible_interfaces | reject('equalto', 'lo') | sort }}"
+        _lines: "{{ _raw.stdout_lines | map('trim') | select | list }}"
+        _dmi: "{{ _dmi_json | from_json }}"
+        _dmi_json: >-
+          {% set out = {} %}
+          {% for l in _lines | select('match', '^DMI ') %}
+          {% set p = l.split(' ', 2) %}
+          {% set _ = out.update({p[1]: (p[2] | default('') | trim)}) %}
+          {% endfor %}
+          {{ out | to_json }}
         _nics: >-
           {% set out = [] %}
-          {% for n in _names %}
-          {% set f = hostvars[inventory_hostname]['ansible_' ~ (n | replace('-', '_'))] | default({}) %}
-          {% set _ = out.append({
-               'name': n,
-               'mac': f.macaddress | default('') | lower,
-               'wireless': n in _wireless.stdout_lines,
-               'link': f.active | default(false),
-               'speed': f.speed | default(''),
-               'ipv4': f.ipv4.address | default('')}) %}
+          {% for l in _lines | select('match', '^NIC ') %}
+          {% set p = l.split() %}
+          {% set _ = out.append({'name': p[1], 'mac': p[2] | lower, 'wireless': p[3] == 'y',
+               'link': p[4] == 'up', 'ipv4': p[5] | default('')}) %}
           {% endfor %}
-          {{ out }}
+          {{ out | sort(attribute='name') | to_json }}
+        _ids: "{{ _lines | select('match', '^ID ') | map('split') | list }}"
+        # udev's own ID_SERIAL, which the Proxmox installer's disk filter
+        # matches. Not derived from link names: on NVMe it carries the
+        # namespace (`_1`).
+        _sers: "{{ _lines | select('match', '^SER ') | map('split') | list }}"
         _disks: >-
           {% set out = [] %}
-          {% for name, d in ansible_devices.items() | sort %}
-          {% if name is match('^(sd|nvme|vd|hd)') and (d.removable | default('0')) == '0' %}
-          {% set ids = d.links.ids | default([]) | sort %}
-          {% set serial_ids = ids | select('match', '^(ata|nvme|scsi)-') | reject('search', 'eui\\.|nvme-nvme\\.') | list %}
-          {% set _ = out.append({
-               'name': name,
-               'size': d.size | default(''),
-               'model': d.model | default(''),
-               'rotational': (d.rotational | default('1')) == '1',
+          {% for l in _lines | select('match', '^DISK ') %}
+          {% set p = l.split(' ', 5) %}
+          {% set ids = _ids | selectattr(2, 'equalto', p[1]) | map(attribute=1) | sort | list %}
+          {% set _ = out.append({'name': p[1], 'size_gb': ((p[2] | int) / 1000000000) | round(0) | int,
+               'rotational': p[3] == '1', 'transport': p[4], 'model': p[5] | default('') | trim,
                'by_id': ids,
-               'id_serial': (serial_ids | first | default('') | regex_replace('^(ata|nvme|scsi)-', ''))}) %}
-          {% endif %}
+               'id_serial': (_sers | selectattr(1, 'equalto', p[1]) | map(attribute=2) | first | default(''))}) %}
           {% endfor %}
-          {{ out }}
+          {{ out | sort(attribute='name') | to_json }}
 
     - name: Check the wired MAC against inventory
       ansible.builtin.assert:
@@ -120,6 +142,13 @@
         success_msg: "Wired MAC {{ _inv_mac }} matches inventory"
       vars:
         _inv_mac: "{{ infrastructure.interfaces.eth0.mac | lower }}"
+
+    - name: Make the report directory on the Builder
+      ansible.builtin.file:
+        path: "{{ discovery_report_dir }}"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
 
     - name: Write the report on the Builder (outside git; it holds serials)
       ansible.builtin.copy:
@@ -138,20 +167,19 @@
           {% endfor %}
           Disks:
           {% for d in discovery_report.disks %}
-            {{ '%-8s' | format(d.name) }} {{ d.size }}  {{ d.model }}  {{ 'HDD' if d.rotational else 'SSD' }}
-                     by-id: {{ d.by_id | select('match', '^(ata|nvme|scsi)-') | first | default('-') }}
+            {{ '%-8s' | format(d.name) }} {{ d.size_gb }} GB  {{ d.transport }}  {{ d.model }}  {{ 'HDD' if d.rotational else 'SSD' }}
+                     by-id: {{ d.by_id | select('match', '^(ata|nvme|scsi)-') | reject('search', 'eui[.]|nvme-nvme[.]') | first | default('-') }}
           {% endfor %}
           For host_vars/{{ inventory_hostname }}/vars.yml:
           {% for n in discovery_report.nics | selectattr('wireless') %}
             infrastructure.interfaces.wlan0.mac: "{{ n.mac }}"
           {% endfor %}
           {% for d in discovery_report.disks %}
-            {{ d.name }} ({{ d.size }}): proxmox_install_disk_serial candidate "{{ d.id_serial }}"
+            {{ d.name }} ({{ d.size_gb }} GB {{ d.transport }}): ID_SERIAL "{{ d.id_serial }}"
           {% endfor %}
           Report: {{ discovery_report_dir }}/{{ inventory_hostname }}.yml
 
     - name: Power the node off
-      ansible.builtin.shell: sleep 2 && systemctl poweroff
-      async: 1
-      poll: 0
+      ansible.builtin.raw: nohup sh -c 'sleep 2; systemctl poweroff' >/dev/null 2>&1 &
+      changed_when: true
       when: discovery_poweroff | bool
