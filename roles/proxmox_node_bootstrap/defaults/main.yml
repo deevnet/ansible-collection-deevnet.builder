@@ -22,10 +22,3 @@ proxmox_node_bootstrap_packages:
 # carries the same MAC) gets Wake-on-LAN on every boot.
 proxmox_node_bootstrap_wol_mac: "{{ infrastructure.interfaces.eth0.mac | lower }}"
 proxmox_node_bootstrap_wol: "{{ env.interfaces.eth0.wol | default(false) | bool }}"
-
-# Put the UEFI PXE IPv4 entry ahead of the disk. Only for a node installed
-# hands-free over PXE: its per-MAC GRUB entry boots the local disk unless the
-# node is armed for an install. The Proxmox installer adds its own `proxmox`
-# entry first, which would quietly undo network-first. Default off, so a node
-# with no per-MAC entry keeps booting its disk.
-proxmox_node_pxe_first: false

@@ -7,9 +7,17 @@ set default=0
 set timeout=0
 
 {% if item.local_boot | default(false) %}
-# Disarmed: hand back to the firmware, which boots the next entry (the disk).
-# deevnet.builder `make hypervisor-install` arms this file for one install.
+# Disarmed: boot the local disk. deevnet.builder `make hypervisor-install` arms
+# this file for one install. GRUB finds the disk's own bootloader (local_boot_efi,
+# the file the installer's UEFI entry boots) and chainloads it. `exit` alone
+# should make the firmware boot its next entry, but some firmware hangs instead
+# (Dell OptiPlex 7060), so it is only the last resort.
+{% set _efi = item.local_boot_efi | default('/EFI/proxmox/shimx64.efi') %}
 menuentry "Boot from local disk" {
+    if search --no-floppy --file --set=localesp {{ _efi }}; then
+        chainloader ($localesp){{ _efi }}
+        boot
+    fi
     exit
 }
 {% else %}

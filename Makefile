@@ -86,7 +86,7 @@ help:
 "  hypervisor-orphans LIMIT=<host> [REMOVE=1 CONFIRM=<host>]" \
 "      Report guest volumes no guest owns (as after a reinstall); REMOVE=1 frees them" \
 "      Proxmox roles, users, tokens, ACLs; ISSUE_TOKENS=1 issues the automation token into the host vault" \
-"      First contact with a freshly installed hypervisor, as root (repos, packages, WoL, boot order)" \
+"      First contact with a freshly installed hypervisor, as root (repos, packages, WoL; then the baseline)" \
 "" \
 "  pve-nag" \
 "      Turn off the Proxmox web UI subscription popup on every hypervisor" \

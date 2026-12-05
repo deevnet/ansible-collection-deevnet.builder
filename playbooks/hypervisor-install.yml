@@ -84,10 +84,20 @@
 
       set default=0
       set timeout=0
+    # The disk's own bootloader, the file the installer's UEFI entry boots.
+    hypervisor_install_local_efi: /EFI/proxmox/shimx64.efi
+    # Disarmed: chainload the disk's bootloader. `exit` alone should make the
+    # firmware boot its next entry, but Dell OptiPlex 7060 firmware hangs
+    # instead, so it is only the last resort. Matches the bootstrap role's
+    # grub.cfg-mac.j2 (local_boot).
     _grub_disarmed: |
       {{ _grub_header }}
-      # Disarmed: hand back to the firmware, which boots the next entry (the disk).
+      # Disarmed: boot the local disk.
       menuentry "Boot from local disk" {
+          if search --no-floppy --file --set=localesp {{ hypervisor_install_local_efi }}; then
+              chainloader ($localesp){{ hypervisor_install_local_efi }}
+              boot
+          fi
           exit
       }
 
