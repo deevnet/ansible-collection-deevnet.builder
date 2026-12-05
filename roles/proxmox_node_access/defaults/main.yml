@@ -22,3 +22,16 @@
 #   users_absent: [packer-prov@pve]
 #   roles_absent: [TerraformProv]
 proxmox_node_access: {}
+
+# The node's automation token, as user!token, e.g. terraform-prov@pve!tf-prov-token.
+# The one token this role may issue itself, and only with
+# proxmox_node_access_issue_tokens: its secret goes into the node's own
+# host_vars/<node>/vault.yml as vault_proxmox_token_id / vault_proxmox_token_secret,
+# which the node's proxmox_token_id / proxmox_token_secret read. Any other
+# missing token still fails the run.
+proxmox_node_access_vault_token: ""
+
+# Issue proxmox_node_access_vault_token if it is missing. Off by default: a
+# token that vanished from a node in service is a question, not a fix. On for
+# a node just built (make hypervisor-access ISSUE_TOKENS=1).
+proxmox_node_access_issue_tokens: false

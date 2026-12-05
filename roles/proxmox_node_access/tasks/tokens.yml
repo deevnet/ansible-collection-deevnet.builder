@@ -1,0 +1,91 @@
+---
+# Issue the node's automation token and put its secret in the node's vault.
+#
+# The secret is shown once, by `pveum user token add`. It goes from that
+# command's registered result straight into host_vars/<node>/vault.yml on the
+# control node, as vault_proxmox_token_id and vault_proxmox_token_secret: every
+# task that touches it is no_log, so it is never in Ansible output. If it cannot
+# be written, the token is removed again, so no token exists whose secret is
+# lost.
+#
+# The vault file must be absent (it is created) or decrypted (`make unvault`):
+# Claude and Ansible cannot encrypt. Afterwards the operator runs `make vault`,
+# commits and pushes before anything else (the lock-in rule).
+
+- name: Locate the node's vault file
+  ansible.builtin.set_fact:
+    _pna_vault_file: "{{ inventory_dir }}/host_vars/{{ inventory_hostname }}/vault.yml"
+    _pna_token_user: "{{ proxmox_node_access_vault_token.split('!')[0] }}"
+    _pna_token_name: "{{ proxmox_node_access_vault_token.split('!')[1] }}"
+
+- name: Check the node's vault file is not encrypted
+  ansible.builtin.command:
+    argv: [grep, -q, '^\$ANSIBLE_VAULT', "{{ _pna_vault_file }}"]
+  register: _pna_vault_encrypted
+  changed_when: false
+  check_mode: false
+  # rc 0 encrypted, 1 plaintext, 2 absent
+  failed_when: _pna_vault_encrypted.rc not in [0, 1, 2]
+  delegate_to: localhost
+  become: false
+
+- name: Refuse an encrypted vault file
+  ansible.builtin.assert:
+    that: _pna_vault_encrypted.rc != 0
+    fail_msg: >-
+      {{ _pna_vault_file }} is encrypted, and Ansible cannot write into it.
+      Run `make unvault` in the inventory, then run this again.
+    quiet: true
+
+- name: Say what would be issued (check mode)
+  ansible.builtin.debug:
+    msg: "Would issue {{ proxmox_node_access_vault_token }} into {{ _pna_vault_file }}"
+  when: ansible_check_mode
+
+- name: Issue and store the token
+  when: not ansible_check_mode
+  block:
+    - name: Issue the token (its secret is shown once)
+      ansible.builtin.command:
+        argv: [pveum, user, token, add, "{{ _pna_token_user }}", "{{ _pna_token_name }}", --output-format, json]
+      register: _pna_new_token
+      changed_when: true
+      no_log: true
+      become: true
+
+    - name: Write the token's id and secret into the node's vault file
+      ansible.builtin.lineinfile:
+        path: "{{ _pna_vault_file }}"
+        regexp: "^{{ item.key }}:"
+        line: "{{ item.key }}: {{ item.value | to_json }}"
+        create: true
+        mode: "0600"
+      loop:
+        - {key: vault_proxmox_token_id, value: "{{ (_pna_new_token.stdout | from_json)['full-tokenid'] }}"}
+        - {key: vault_proxmox_token_secret, value: "{{ (_pna_new_token.stdout | from_json).value }}"}
+      no_log: true
+      delegate_to: localhost
+      become: false
+
+  rescue:
+    - name: Remove the token again, its secret was not stored
+      ansible.builtin.command:
+        argv: [pveum, user, token, remove, "{{ _pna_token_user }}", "{{ _pna_token_name }}"]
+      changed_when: true
+      failed_when: false
+      become: true
+
+    - name: Stop
+      ansible.builtin.fail:
+        msg: >-
+          Could not store {{ proxmox_node_access_vault_token }}'s secret in
+          {{ _pna_vault_file }}; the token was removed again. Nothing secret
+          was printed. Fix the cause and run this again.
+
+- name: The secret must be locked in now
+  ansible.builtin.debug:
+    msg: >-
+      Issued {{ proxmox_node_access_vault_token }} and wrote it to
+      {{ _pna_vault_file }} (decrypted). Before anything else: run `make vault`
+      in the inventory, commit that file, and push it as a pull request.
+  when: not ansible_check_mode

@@ -1,9 +1,14 @@
 ---
 # Reconciles toward the declaration: missing roles, users and ACL entries are
 # created, a role whose privileges differ is brought to the declared set, and a
-# missing API token fails the run - its secret is shown once, so creating it
-# here would print it into Ansible output. It removes only what is declared
-# absent, never what is merely undeclared.
+# missing API token fails the run - its secret is shown once. It removes only
+# what is declared absent, never what is merely undeclared.
+#
+# One token per node may instead be issued here, with
+# -e proxmox_node_access_issue_tokens=true: the node's automation token
+# (proxmox_node_access_vault_token), whose secret goes straight into the
+# node's own vault file on the control node, never into Ansible output
+# (tokens.yml).
 
 - name: Skip nodes that declare no access
   ansible.builtin.meta: end_host
@@ -84,18 +89,31 @@
   failed_when: false
   become: true
 
+- name: List the declared tokens that are missing
+  ansible.builtin.set_fact:
+    _pna_missing: >-
+      {% set out = [] %}{% for r in _pna_tokens.results %}{% set have = ((r.stdout if (r.rc | default(1)) == 0 and r.stdout else '[]') | from_json) | map(attribute='tokenid') | list %}{% for t in r.item.tokens %}{% if t not in have %}{% set _ = out.append(r.item.id ~ '!' ~ t) %}{% endif %}{% endfor %}{% endfor %}{{ out }}
+    _pna_issuable: >-
+      {{ proxmox_node_access_issue_tokens | bool
+         and proxmox_node_access_vault_token | length > 0 }}
+
 - name: Missing API tokens stop the run
   ansible.builtin.fail:
     msg: >-
-      Token {{ item.0.item.id }}!{{ item.1 }} is declared but missing. Issue it by hand, since its
-      secret is shown once: `pveum user token add {{ item.0.item.id }} {{ item.1 }}`. Put the secret
-      in the vault, then make vault, commit and PUSH before anything else (the lock-in rule),
+      Token {{ item }} is declared but missing. Issue it by hand, since its
+      secret is shown once: `pveum user token add {{ item.split('!')[0] }} {{ item.split('!')[1] }}`.
+      Put the secret in the vault, then make vault, commit and PUSH before anything else (the lock-in rule),
       redeploy what uses it, and run this role again for its ACLs.
-  loop: "{{ _pna_tokens.results | subelements('item.tokens') }}"
-  loop_control:
-    label: "{{ item.0.item.id }}!{{ item.1 }}"
-  when: >-
-    item.1 not in ((item.0.stdout | default('[]') | from_json) | map(attribute='tokenid') | list)
+      {% if item == proxmox_node_access_vault_token %}Or let this role issue it into this node's
+      vault: -e proxmox_node_access_issue_tokens=true.{% endif %}
+  loop: "{{ _pna_missing }}"
+  when: not (_pna_issuable | bool and item == proxmox_node_access_vault_token)
+
+- name: Issue the node's automation token into its vault
+  ansible.builtin.include_tasks: tokens.yml
+  when:
+    - _pna_issuable | bool
+    - proxmox_node_access_vault_token in _pna_missing
 
 - name: Grant missing ACL entries to users
   ansible.builtin.command:
