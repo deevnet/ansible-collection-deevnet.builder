@@ -85,3 +85,34 @@
   become: true
   when: proxmox_node_base_root_password_hash | length > 0
   tags: [root-password]
+
+# Network boot first (proxmox_node_pxe_first), so the Builder's per-MAC PXE
+# entry decides between installing and booting the disk (deevnet.builder
+# make hypervisor-install). In the baseline, not only at first contact: an
+# upgrade of the bootloader (shim, GRUB) puts the disk's own entry first again.
+# On its own: site.yml --limit <hosts> --tags boot-order.
+- name: Put UEFI PXE IPv4 first in the boot order
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      out=$(efibootmgr)
+      order=$(sed -n 's/^BootOrder: //p' <<<"$out")
+      # By device path, not label (Dell calls it "Onboard NIC(IPV4)"): the
+      # entry for the wired NIC MAC over IPv4.
+      pxe=$(grep -iE '^Boot[0-9A-F]{4}' <<<"$out" | grep -i "MAC(${PXE_MAC}," | grep -i '/IPv4(' | head -1 | cut -c5-8)
+      [ -n "$pxe" ] || { echo "no UEFI IPv4 network boot entry for MAC ${PXE_MAC}" >&2; exit 2; }
+      new="$pxe$(tr ',' '\n' <<<"$order" | grep -vx "$pxe" | sed 's/^/,/' | tr -d '\n')"
+      if [ "$order" = "$new" ]; then echo "unchanged $order"; exit 0; fi
+      efibootmgr -o "$new" >/dev/null
+      echo "changed $order -> $new"
+  # cmd: rather than a free-form argument, and values in the environment
+  # rather than templated in: ansible-core 2.18 tokenizes a free-form shell
+  # argument, quotes in comments included, and fails on unbalanced ones.
+  environment:
+    PXE_MAC: "{{ infrastructure.interfaces.eth0.mac | replace(':', '') }}"
+  register: _bootorder
+  changed_when: _bootorder.stdout is match('changed')
+  become: true
+  when: proxmox_node_pxe_first | bool
+  tags: [boot-order]

@@ -79,23 +79,45 @@
     - bootstrap_uefi_enabled | bool
     - bootstrap_uefi_bootloader == "ipxe"
 
-# Option 2: Build network-enabled GRUB with embedded modules
-- name: Build network-enabled GRUB (UEFI - grub mode)
-  ansible.builtin.command:
-    cmd: >
-      grub2-mkimage
-      -O x86_64-efi
-      -o {{ bootstrap_tftp_root }}/grubx64.efi
-      -p "(tftp)/grub"
-      -d {{ bootstrap_grub_modules_dir }}
-      efinet tftp http net normal linux boot configfile
-      part_gpt part_msdos fat ext2 iso9660
-      gzio all_video gfxterm
-    creates: "{{ bootstrap_tftp_root }}/grubx64.efi"
+# Option 2: Build network-enabled GRUB with embedded modules. The module list
+# is kept beside the image, and the image is rebuilt when the list changes.
+# chain and search let a disarmed per-MAC entry (local_boot) find the disk's
+# own bootloader and chainload it: `exit` alone hangs some firmware (Dell
+# OptiPlex 7060) instead of booting the next entry.
+- name: Record the GRUB image's modules (UEFI - grub mode)
+  ansible.builtin.copy:
+    content: "{{ bootstrap_grub_mkimage_modules | join(' ') }}\n"
+    dest: "{{ bootstrap_tftp_root }}/grubx64.efi.modules"
+    owner: root
+    group: root
+    mode: "0644"
+  register: _grub_modules
   become: true
   when:
     - bootstrap_uefi_enabled | bool
     - bootstrap_uefi_bootloader == "grub"
+
+- name: Check for the GRUB image (UEFI - grub mode)
+  ansible.builtin.stat:
+    path: "{{ bootstrap_tftp_root }}/grubx64.efi"
+  register: _grub_image
+  when:
+    - bootstrap_uefi_enabled | bool
+    - bootstrap_uefi_bootloader == "grub"
+
+- name: Build network-enabled GRUB (UEFI - grub mode)
+  ansible.builtin.command:
+    argv: >-
+      {{ ['grub2-mkimage', '-O', 'x86_64-efi',
+          '-o', bootstrap_tftp_root ~ '/grubx64.efi',
+          '-p', '(tftp)/grub', '-d', bootstrap_grub_modules_dir]
+         + bootstrap_grub_mkimage_modules }}
+  changed_when: true
+  become: true
+  when:
+    - bootstrap_uefi_enabled | bool
+    - bootstrap_uefi_bootloader == "grub"
+    - _grub_modules is changed or not _grub_image.stat.exists
 
 # Option 3: Copy local system GRUB (not recommended - lacks network modules)
 - name: Copy local GRUB2 EFI bootloader (UEFI - grub-local mode)

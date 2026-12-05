@@ -1,7 +1,7 @@
 ---
 galaxy_info:
   role_name: proxmox_node_bootstrap
-  description: First contact with a freshly installed Proxmox node, as root - repos, packages, WoL, boot order
+  description: First contact with a freshly installed Proxmox node, as root - repos, packages, WoL
   license: MIT
   min_ansible_version: "2.14"
 dependencies: []

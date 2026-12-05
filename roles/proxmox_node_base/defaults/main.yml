@@ -29,3 +29,10 @@ proxmox_node_base_manage_user: true
 
 # Root's password hash, from the node's vault. Empty: root is left as it is.
 proxmox_node_base_root_password_hash: "{{ vault_pve_root_password_hash | default('') }}"
+
+# Put the UEFI PXE IPv4 entry ahead of the disk. Only for a node installed
+# hands-free over PXE: its per-MAC GRUB entry boots the local disk unless the
+# node is armed for an install. The Proxmox installer adds its own `proxmox`
+# entry first, which would quietly undo network-first. Default off, so a node
+# with no per-MAC entry keeps booting its disk.
+proxmox_node_pxe_first: false

@@ -150,6 +150,29 @@ bootstrap_grub_efi_source: "/boot/efi/EFI/fedora/grubx64.efi"
 # GRUB modules directory (for building network-enabled GRUB)
 bootstrap_grub_modules_dir: "/usr/lib/grub/x86_64-efi"
 
+# Modules embedded in the network GRUB image (bootstrap_uefi_bootloader: grub).
+# A change rebuilds the image. chain and search are for local_boot entries.
+bootstrap_grub_mkimage_modules:
+  - efinet
+  - tftp
+  - http
+  - net
+  - normal
+  - linux
+  - boot
+  - configfile
+  - part_gpt
+  - part_msdos
+  - fat
+  - ext2
+  - iso9660
+  - gzio
+  - all_video
+  - gfxterm
+  - chain
+  - search
+  - search_fs_file
+
 # Logging Configuration (dnsmasq backend only)
 # ------------------------------------------------------------------------------
 # Enable query logging for debugging
