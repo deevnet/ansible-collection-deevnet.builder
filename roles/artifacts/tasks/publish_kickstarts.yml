@@ -37,3 +37,15 @@
   become: true
   vars:
     ks_fedora_release: "{{ artifacts_kickstart_default_release }}"
+
+# Discovery boot (not an install): the Fedora installer held in %pre so the
+# Builder can read a node's NICs, disks and BIOS. Release-independent: the
+# boot entry picks the installer release, this file only holds it there.
+- name: Deploy the discovery kickstart
+  ansible.builtin.template:
+    src: kickstart/discovery.ks.j2
+    dest: "{{ nginx_artifacts_root }}/kickstart/discovery.ks"
+    mode: "0644"
+    owner: root
+    group: root
+  become: true

@@ -1,0 +1,157 @@
+---
+# Read a node's hardware while it sits in the discovery boot.
+#
+# The node PXE-boots the Fedora installer held by kickstart/discovery.ks (it
+# never installs, and never writes a disk). This play logs in as root, gathers
+# every NIC with its MAC (wireless flagged), every disk with its
+# /dev/disk/by-id names, and the BIOS, then:
+#   - checks the wired MAC against inventory (eth0),
+#   - writes a report on the Builder, outside git: it holds serial numbers,
+#   - prints the inventory lines to copy: the wireless MAC and the disk names.
+#
+#   make discover-hw LIMIT=dv02hyp003p01            # node stays up
+#   make discover-hw LIMIT=dv02hyp003p01 OFF=1      # and is powered off after
+#
+# The node needs a DHCP reservation and a per-MAC boot entry pointing at the
+# discovery boot (bootstrap_grub_mac_configs). The installer loads in a few
+# minutes; the play waits for it.
+
+- name: Discover a node's hardware from the discovery boot
+  hosts: all
+  gather_facts: false
+  become: false
+
+  vars:
+    # The installer environment: root, a host key new on every boot.
+    ansible_user: root
+    ansible_ssh_common_args: "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+    ansible_python_interpreter: /usr/bin/python3
+    discovery_report_dir: "{{ lookup('ansible.builtin.env', 'HOME') }}/discovery"
+    discovery_poweroff: false
+    discovery_wait_timeout: 900
+
+  pre_tasks:
+    - name: Refuse to run without a --limit
+      ansible.builtin.assert:
+        that: ansible_limit is defined
+        fail_msg: "Name the node: make discover-hw LIMIT=<host>"
+        quiet: true
+      run_once: true
+
+  tasks:
+    - name: Wait for the discovery boot to answer SSH
+      ansible.builtin.wait_for_connection:
+        timeout: "{{ discovery_wait_timeout }}"
+        sleep: 10
+
+    - name: Refuse anything that is not the discovery boot
+      ansible.builtin.stat:
+        path: /tmp/discovery-pre.log
+      register: _discovery_marker
+      failed_when: not _discovery_marker.stat.exists
+
+    - name: Gather hardware facts
+      ansible.builtin.setup:
+        gather_subset: [hardware, network, '!facter', '!ohai']
+
+    - name: Find the wireless NICs
+      ansible.builtin.shell: |
+        for d in /sys/class/net/*; do
+          if [ -d "$d/wireless" ] || [ -e "$d/phy80211" ]; then basename "$d"; fi
+        done
+      register: _wireless
+      changed_when: false
+
+    - name: Build the report
+      ansible.builtin.set_fact:
+        discovery_report:
+          host: "{{ inventory_hostname }}"
+          discovered: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+          system:
+            vendor: "{{ ansible_system_vendor | default('') }}"
+            product: "{{ ansible_product_name | default('') }}"
+            serial: "{{ ansible_product_serial | default('') }}"
+            bios_version: "{{ ansible_bios_version | default('') }}"
+            bios_date: "{{ ansible_bios_date | default('') }}"
+            cpu: "{{ ansible_processor[2] | default('') }}"
+            cpus: "{{ ansible_processor_vcpus | default('') }}"
+            memory_mb: "{{ ansible_memtotal_mb | default('') }}"
+          nics: "{{ _nics }}"
+          disks: "{{ _disks }}"
+      vars:
+        _names: "{{ ansible_interfaces | reject('equalto', 'lo') | sort }}"
+        _nics: >-
+          {% set out = [] %}
+          {% for n in _names %}
+          {% set f = hostvars[inventory_hostname]['ansible_' ~ (n | replace('-', '_'))] | default({}) %}
+          {% set _ = out.append({
+               'name': n,
+               'mac': f.macaddress | default('') | lower,
+               'wireless': n in _wireless.stdout_lines,
+               'link': f.active | default(false),
+               'speed': f.speed | default(''),
+               'ipv4': f.ipv4.address | default('')}) %}
+          {% endfor %}
+          {{ out }}
+        _disks: >-
+          {% set out = [] %}
+          {% for name, d in ansible_devices.items() | sort %}
+          {% if name is match('^(sd|nvme|vd|hd)') and (d.removable | default('0')) == '0' %}
+          {% set ids = d.links.ids | default([]) | sort %}
+          {% set serial_ids = ids | select('match', '^(ata|nvme|scsi)-') | reject('search', 'eui\\.|nvme-nvme\\.') | list %}
+          {% set _ = out.append({
+               'name': name,
+               'size': d.size | default(''),
+               'model': d.model | default(''),
+               'rotational': (d.rotational | default('1')) == '1',
+               'by_id': ids,
+               'id_serial': (serial_ids | first | default('') | regex_replace('^(ata|nvme|scsi)-', ''))}) %}
+          {% endif %}
+          {% endfor %}
+          {{ out }}
+
+    - name: Check the wired MAC against inventory
+      ansible.builtin.assert:
+        that: _inv_mac in (discovery_report.nics | map(attribute='mac') | list)
+        fail_msg: >-
+          Inventory's eth0 MAC {{ _inv_mac }} is not on this node
+          ({{ discovery_report.nics | map(attribute='mac') | join(', ') }}).
+          Wrong node, or a wrong MAC in host_vars.
+        success_msg: "Wired MAC {{ _inv_mac }} matches inventory"
+      vars:
+        _inv_mac: "{{ infrastructure.interfaces.eth0.mac | lower }}"
+
+    - name: Write the report on the Builder (outside git; it holds serials)
+      ansible.builtin.copy:
+        content: "{{ discovery_report | to_nice_yaml(indent=2) }}"
+        dest: "{{ discovery_report_dir }}/{{ inventory_hostname }}.yml"
+        mode: "0600"
+      delegate_to: localhost
+
+    - name: Show what to put in inventory
+      ansible.builtin.debug:
+        msg: |
+          {{ inventory_hostname }}: {{ discovery_report.system.vendor }} {{ discovery_report.system.product }}, BIOS {{ discovery_report.system.bios_version }} ({{ discovery_report.system.bios_date }})
+          NICs:
+          {% for n in discovery_report.nics %}
+            {{ '%-12s' | format(n.name) }} {{ n.mac }}  {{ 'wireless' if n.wireless else 'wired' }}{{ '  link up' if n.link else '' }}{{ '  ' ~ n.ipv4 if n.ipv4 else '' }}
+          {% endfor %}
+          Disks:
+          {% for d in discovery_report.disks %}
+            {{ '%-8s' | format(d.name) }} {{ d.size }}  {{ d.model }}  {{ 'HDD' if d.rotational else 'SSD' }}
+                     by-id: {{ d.by_id | select('match', '^(ata|nvme|scsi)-') | first | default('-') }}
+          {% endfor %}
+          For host_vars/{{ inventory_hostname }}/vars.yml:
+          {% for n in discovery_report.nics | selectattr('wireless') %}
+            infrastructure.interfaces.wlan0.mac: "{{ n.mac }}"
+          {% endfor %}
+          {% for d in discovery_report.disks %}
+            {{ d.name }} ({{ d.size }}): proxmox_install_disk_serial candidate "{{ d.id_serial }}"
+          {% endfor %}
+          Report: {{ discovery_report_dir }}/{{ inventory_hostname }}.yml
+
+    - name: Power the node off
+      ansible.builtin.shell: sleep 2 && systemctl poweroff
+      async: 1
+      poll: 0
+      when: discovery_poweroff | bool
