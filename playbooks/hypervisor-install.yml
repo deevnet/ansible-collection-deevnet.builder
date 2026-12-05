@@ -1,0 +1,311 @@
+---
+# Install Proxmox on a hypervisor hands-free, over PXE from this Builder.
+# ERASES THE NODE'S OS DISK.
+#
+#   make hypervisor-install NODE=dv02hyp003p01 CONFIRM=dv02hyp003p01
+#
+# The installer is the node's own: vmlinuz, initrd.img and the ISO with the
+# node's answer embedded, built from inventory by deevnet-image-factory
+# (`make proxmox-pve-node NODE=<host>`; the make target runs it first). The
+# answer holds no secret.
+#
+# The reinstall-loop guard: the node's per-MAC GRUB file boots the local disk
+# (bootstrap_grub_mac_configs, local_boot: true) except while this play has
+# it ARMED. The play
+#   1. publishes the installer under <http root>/pve-install/<node>/
+#   2. arms the per-MAC GRUB file: kernel, initrd and the ISO (as a second
+#      initrd named proxmox.iso, which PVE 9's PXE boot needs) over HTTP
+#   3. wakes the node (Wake-on-LAN) and waits until nginx has sent it the
+#      whole ISO: from then on the installer runs from the node's RAM
+#   4. DISARMS the GRUB file, always, even if a step above failed
+#   5. keeps sending Wake-on-LAN until root answers SSH on the installed
+#      node: the installer powers the node off when done (answer
+#      reboot-mode = "power-off"), and a packet to a running node does
+#      nothing, so the next one boots the disk
+#
+# The node must be powered off to start (WoL cannot wake a running node).
+# hypervisor_install_poweroff=true (make POWEROFF=1) shuts a running one down
+# over SSH first, as root or a_autoprov.
+#
+# Runs on the Builder (connection: local); the node's values come from its
+# inventory entry. The Builder must be the node's PXE server
+# (env.interfaces.eth0.dns.pxe_boot.tftp_server) and on its segment.
+
+- name: Install Proxmox on a hypervisor over PXE (erases its OS disk)
+  hosts: hypervisors_pending:hypervisors
+  connection: local
+  gather_facts: false
+  become: false
+
+  vars:
+    hypervisor_install_confirm: ""
+    hypervisor_install_src: "{{ playbook_dir }}/../../deevnet-image-factory/packer/proxmox/pve-iso/nodes/{{ inventory_hostname }}"
+    hypervisor_install_tftp_root: /srv/tftp
+    hypervisor_install_http_root: /srv/deevnet-http
+    hypervisor_install_http_dir: "pve-install/{{ inventory_hostname }}"
+    hypervisor_install_access_log: /var/log/nginx/artifacts.access.log
+    hypervisor_install_poweroff: false
+    # GRUB's HTTP is slow; 1.7 GB can take several minutes.
+    hypervisor_install_fetch_timeout: 1800
+    # From disarming to root answering SSH on the installed node.
+    hypervisor_install_timeout: 3600
+    hypervisor_install_kernel_args: "ramdisk_size=16777216 rw quiet splash=silent proxmox-start-auto-installer"
+
+    _ip: "{{ env.interfaces.eth0.ip }}"
+    _mac: "{{ infrastructure.interfaces.eth0.mac | lower }}"
+    _wol: "{{ playbook_dir }}/../scripts/wol"
+    _ssh: >-
+      ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+      -o LogLevel=ERROR -o ConnectTimeout=10
+    # Every name GRUB may look the MAC up by (the bootstrap role writes the same set).
+    _grub_files: >-
+      {{ [hypervisor_install_tftp_root ~ '/grub.cfg-', hypervisor_install_tftp_root ~ '/grub/grub.cfg-']
+         | product([_mac | replace(':', '-'), _mac | upper | replace(':', '-')])
+         | map('join') | list
+         + [hypervisor_install_tftp_root ~ '/grub.cfg-' ~ _mac,
+            hypervisor_install_tftp_root ~ '/grub.cfg-' ~ (_mac | upper)] }}
+    _grub_header: |
+      # GRUB2 MAC-specific Boot Configuration
+      # Managed by deevnet.builder playbooks/hypervisor-install.yml
+      # Host: {{ inventory_hostname }}
+      # MAC: {{ _mac }}
+
+      set default=0
+      set timeout=0
+
+  pre_tasks:
+    - name: Refuse to run without exactly one node and its CONFIRM
+      ansible.builtin.assert:
+        that:
+          - ansible_limit is defined
+          - ansible_play_hosts_all | length == 1
+          - hypervisor_install_confirm == inventory_hostname
+        fail_msg: >-
+          This erases the node's OS disk. Name one node, twice:
+          make hypervisor-install NODE=<host> CONFIRM=<host>
+        quiet: true
+
+  tasks:
+    # --- Preflight ------------------------------------------------------------
+    - name: Find the node's installer files
+      ansible.builtin.find:
+        paths: "{{ hypervisor_install_src }}"
+        patterns: "*.iso"
+      register: _isos
+
+    - name: Read the node's answer file
+      ansible.builtin.slurp:
+        src: "{{ hypervisor_install_src }}/answer.toml"
+      register: _answer
+
+    - name: Check the installer is this node's
+      ansible.builtin.assert:
+        that:
+          - _isos.files | length == 1
+          - ('fqdn = "' ~ inventory_hostname ~ '.') in _answer_text
+          - ('"*' ~ (_mac | replace(':', '')) ~ '"') in _answer_text
+          - ('cidr = "' ~ _ip ~ '/') in _answer_text
+        fail_msg: >-
+          {{ hypervisor_install_src }} must hold exactly one ISO and an answer.toml
+          for {{ inventory_hostname }} ({{ _ip }}, {{ _mac }}). Build it:
+          make -C ../deevnet-image-factory proxmox-pve-node NODE={{ inventory_hostname }}
+        quiet: true
+      vars:
+        _answer_text: "{{ _answer.content | b64decode }}"
+
+    - name: Check the vmlinuz and initrd are there
+      ansible.builtin.stat:
+        path: "{{ hypervisor_install_src }}/{{ item }}"
+      loop: [vmlinuz, initrd.img]
+      register: _parts
+      failed_when: not _parts.stat.exists
+
+    # The route to the node gives the address it reaches this Builder by, and
+    # shows it is on a segment this Builder is on (WoL does not cross a router).
+    - name: Find this Builder's address on the node's segment
+      ansible.builtin.command: ip -j route get {{ _ip }}
+      register: _route
+      changed_when: false
+      check_mode: false  # read-only; needed for a dry run
+
+    - name: Check this Builder is the node's PXE server, on its segment
+      ansible.builtin.assert:
+        that:
+          - _r.gateway is not defined
+          - _r.prefsrc == env.interfaces.eth0.dns.pxe_boot.tftp_server
+        fail_msg: >-
+          {{ inventory_hostname }} PXE-boots from {{ env.interfaces.eth0.dns.pxe_boot.tftp_server }}
+          and is reached {{ 'via ' ~ _r.gateway if _r.gateway is defined else 'from ' ~ _r.prefsrc }}.
+          Run this on its PXE server, on its segment.
+        quiet: true
+      vars:
+        _r: "{{ (_route.stdout | from_json)[0] }}"
+
+    - name: Set the HTTP server GRUB fetches from
+      ansible.builtin.set_fact:
+        _http: "(http,{{ (_route.stdout | from_json)[0].prefsrc }})/{{ hypervisor_install_http_dir }}"
+
+    # --- The node must be off -------------------------------------------------
+    - name: Check whether the node is up
+      ansible.builtin.wait_for:
+        host: "{{ _ip }}"
+        port: 22
+        timeout: 5
+      register: _up
+      # Never fails the play: a timeout here means the node is off, as wanted.
+      ignore_errors: true
+      check_mode: false  # read-only; needed for a dry run
+
+    - name: Refuse a running node unless told to shut it down
+      ansible.builtin.assert:
+        that: _up is failed or hypervisor_install_poweroff | bool
+        fail_msg: >-
+          {{ inventory_hostname }} answers on {{ _ip }}:22. Wake-on-LAN cannot
+          start a running node. Shut it down, or re-run with POWEROFF=1.
+        quiet: true
+
+    - name: Shut the node down over SSH
+      ansible.builtin.shell:
+        cmd: >-
+          {{ _ssh }} root@{{ _ip }} systemctl --no-block poweroff
+          || {{ _ssh }} a_autoprov@{{ _ip }} sudo -n systemctl --no-block poweroff
+      changed_when: true
+      when: _up is succeeded
+
+    - name: Wait for the node to go down
+      ansible.builtin.wait_for:
+        host: "{{ _ip }}"
+        port: 22
+        state: stopped
+        timeout: 180
+      when: _up is succeeded
+
+    # --- Publish ----------------------------------------------------------------
+    - name: Make the node's install directory
+      ansible.builtin.file:
+        path: "{{ hypervisor_install_http_root }}/{{ hypervisor_install_http_dir }}"
+        state: directory
+        mode: "0755"
+      become: true
+
+    # Local copies on the Builder's own disk: nothing crosses the router.
+    - name: Publish the node's installer
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ hypervisor_install_http_root }}/{{ hypervisor_install_http_dir }}/{{ item.dest }}"
+        remote_src: true
+        mode: "0644"
+      loop:
+        - {src: "{{ hypervisor_install_src }}/vmlinuz", dest: vmlinuz}
+        - {src: "{{ hypervisor_install_src }}/initrd.img", dest: initrd.img}
+        - {src: "{{ _isos.files[0].path }}", dest: proxmox.iso}
+      loop_control:
+        label: "{{ item.dest }}"
+      become: true
+      # A dry run has no directory to copy into; carry on to show the GRUB files.
+      ignore_errors: "{{ ansible_check_mode }}"
+
+    - name: Read the published ISO's size
+      ansible.builtin.stat:
+        path: "{{ hypervisor_install_http_root }}/{{ hypervisor_install_http_dir }}/proxmox.iso"
+        get_checksum: false
+      register: _iso
+
+    - name: Check the published ISO is whole
+      ansible.builtin.assert:
+        that:
+          - _iso.stat.exists
+          - _iso.stat.size == _isos.files[0].size
+        fail_msg: "The published proxmox.iso does not match {{ _isos.files[0].path }}"
+        quiet: true
+      when: not ansible_check_mode
+
+    - name: Note where the access log ends now
+      ansible.builtin.stat:
+        path: "{{ hypervisor_install_access_log }}"
+        get_checksum: false
+      register: _log
+      become: true
+
+    # --- Arm, wake, wait for the ISO, disarm -----------------------------------
+    - name: Install while armed
+      block:
+        - name: ARM the node's PXE entry (install Proxmox, erase the OS disk)
+          ansible.builtin.copy:
+            dest: "{{ item }}"
+            mode: "0644"
+            content: |
+              {{ _grub_header }}
+              # ARMED by make hypervisor-install. Disarmed as soon as the ISO is sent.
+              menuentry "Install Proxmox VE on {{ inventory_hostname }} (erases its OS disk)" {
+                  echo "Loading the Proxmox installer for {{ inventory_hostname }} over HTTP..."
+                  linux {{ _http }}/vmlinuz {{ hypervisor_install_kernel_args }}
+                  initrd {{ _http }}/initrd.img newc:proxmox.iso:{{ _http }}/proxmox.iso
+              }
+          loop: "{{ _grub_files }}"
+          become: true
+
+        # Wakes the node, then counts the ISO bytes nginx has sent to it since
+        # the play started (GRUB may fetch in ranges). Waking again each round
+        # is harmless: a running node ignores the packet.
+        - name: Wake the node and wait until it has the whole ISO
+          ansible.builtin.shell:
+            executable: /bin/bash
+            cmd: |
+              set -o pipefail
+              "$WOL" "$MAC" "$IP" >/dev/null
+              tail -c +"$OFFSET" "$LOG" | awk -v ip="$IP" -v path="$ISO_PATH" '
+                $1 == ip && $7 == path && ($9 == 200 || $9 == 206) { sent += $10 }
+                END { print sent + 0 }'
+          environment:
+            WOL: "{{ _wol }}"
+            MAC: "{{ _mac }}"
+            IP: "{{ _ip }}"
+            LOG: "{{ hypervisor_install_access_log }}"
+            OFFSET: "{{ _log.stat.size + 1 }}"
+            ISO_PATH: "/{{ hypervisor_install_http_dir }}/proxmox.iso"
+          register: _sent
+          until: _sent.stdout | int >= _iso.stat.size
+          retries: "{{ (hypervisor_install_fetch_timeout | int / 15) | int }}"
+          delay: 15
+          changed_when: false
+          become: true
+          when: not ansible_check_mode
+
+      always:
+        - name: DISARM the node's PXE entry (boot the local disk)
+          ansible.builtin.copy:
+            dest: "{{ item }}"
+            mode: "0644"
+            content: |
+              {{ _grub_header }}
+              # Disarmed: hand back to the firmware, which boots the next entry (the disk).
+              menuentry "Boot from local disk" {
+                  exit
+              }
+          loop: "{{ _grub_files }}"
+          become: true
+
+    # --- Install, power-off, first boot -----------------------------------------
+    - name: Wait for the install and the node's first boot (waking it after the installer powers it off)
+      ansible.builtin.shell:
+        cmd: |
+          "$WOL" "$MAC" "$IP" >/dev/null
+          {{ _ssh }} root@"$IP" pveversion
+      environment:
+        WOL: "{{ _wol }}"
+        MAC: "{{ _mac }}"
+        IP: "{{ _ip }}"
+      register: _pve
+      until: _pve.rc == 0 and _pve.stdout is search('pve-manager/')
+      retries: "{{ (hypervisor_install_timeout | int / 30) | int }}"
+      delay: 30
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Report
+      when: not ansible_check_mode
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }} installed: {{ _pve.stdout | trim }}.
+          Next: make hypervisor-bootstrap LIMIT={{ inventory_hostname }}

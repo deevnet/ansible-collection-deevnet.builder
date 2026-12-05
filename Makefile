@@ -1,4 +1,4 @@
-.PHONY: help default host-keys host-keys-install discover-hw hypervisor-bootstrap pve-nag deps deps-force build check install-dev install-user rebuild apply list \
+.PHONY: help default host-keys host-keys-install discover-hw hypervisor-bootstrap hypervisor-install pve-nag deps deps-force build check install-dev install-user rebuild apply list \
         publish clean-deps clean-project deep-clean all bootstrap-auth core-auth \
         update-watch update-watch-now update-watch-show update-watch-dry-run update-watch-ack update-watch-triage \
         health-watch health-watch-now health-watch-dry-run \
@@ -76,6 +76,8 @@ help:
 "  discover-hw LIMIT=<host> [OFF=1]" \
 "      Read a node's NICs, disks and BIOS from the PXE discovery boot (writes no disk)" \
 "" \
+"  hypervisor-install NODE=<host> CONFIRM=<host> [POWEROFF=1]" \
+"      Install Proxmox hands-free over PXE (ERASES the OS disk), then bootstrap it" \
 "  hypervisor-bootstrap LIMIT=<host>" \
 "      First contact with a freshly installed hypervisor, as root (repos, packages, WoL, boot order)" \
 "" \
@@ -231,6 +233,24 @@ hypervisor-bootstrap: install-dev
 	@test -n "$(LIMIT)" || { echo "usage: make hypervisor-bootstrap LIMIT=<host>" >&2; exit 2; }
 	@ANSIBLE_COLLECTIONS_PATH="$(PROJECT_COLLECTIONS_PATH):$(USER_COLLECTIONS_PATH)" \
 	  ansible-playbook playbooks/hypervisor-bootstrap.yml --limit '$(LIMIT)'
+
+# Install Proxmox on a hypervisor hands-free over PXE. ERASES ITS OS DISK.
+# Builds the node's installer in deevnet-image-factory (NO_BUILD=1 skips),
+# arms its PXE entry, wakes it, disarms once the installer has loaded, waits
+# for the installed node, then runs hypervisor-bootstrap (NO_BOOTSTRAP=1
+# skips). POWEROFF=1 shuts a running node down first.
+FACTORY_DIR ?= $(abspath ../deevnet-image-factory)
+hypervisor-install: install-dev
+	@test -n "$(NODE)" || { echo "usage: make hypervisor-install NODE=<host> CONFIRM=<host> [POWEROFF=1] [NO_BUILD=1] [NO_BOOTSTRAP=1]" >&2; exit 2; }
+	@test "$(CONFIRM)" = "$(NODE)" || { echo "This erases $(NODE)'s OS disk. Re-run with CONFIRM=$(NODE)" >&2; exit 2; }
+	$(if $(NO_BUILD),,$(MAKE) -C '$(FACTORY_DIR)' proxmox-pve-node NODE='$(NODE)')
+	@ANSIBLE_COLLECTIONS_PATH="$(PROJECT_COLLECTIONS_PATH):$(USER_COLLECTIONS_PATH)" \
+	  ansible-playbook playbooks/hypervisor-install.yml --limit '$(NODE)' \
+	  -e hypervisor_install_confirm='$(CONFIRM)' \
+	  -e hypervisor_install_src='$(FACTORY_DIR)/packer/proxmox/pve-iso/nodes/$(NODE)' \
+	  $(if $(POWEROFF),-e hypervisor_install_poweroff=true,)
+	$(if $(NO_BOOTSTRAP),,@ANSIBLE_COLLECTIONS_PATH="$(PROJECT_COLLECTIONS_PATH):$(USER_COLLECTIONS_PATH)" \
+	  ansible-playbook playbooks/hypervisor-bootstrap.yml --limit '$(NODE)')
 
 pve-nag: install-dev
 	@ANSIBLE_COLLECTIONS_PATH="$(PROJECT_COLLECTIONS_PATH):$(USER_COLLECTIONS_PATH)" \

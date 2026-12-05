@@ -1,0 +1,54 @@
+#!/usr/bin/python3 -I
+"""wol - wake a node on the Builder's own segment.
+
+    scripts/wol <mac> <node-ip>
+
+Sends one magic packet to the broadcast address of the Builder's interface
+toward <node-ip> (from `ip route get`), so it goes out on the node's segment
+without root and without naming an interface. The node must be on a segment
+the Builder is directly on: a magic packet does not cross the router.
+"""
+import ipaddress
+import json
+import re
+import socket
+import subprocess
+import sys
+
+
+def die(msg):
+    print(f"wol: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def ip_json(*args):
+    return json.loads(subprocess.run(["ip", "-j", *args], check=True,
+                                     capture_output=True, text=True).stdout)
+
+
+def main():
+    if len(sys.argv) != 3:
+        die("usage: wol <mac> <node-ip>")
+    mac, node = sys.argv[1], sys.argv[2]
+    if not re.fullmatch(r"[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}", mac):
+        die(f"not a MAC: {mac}")
+    route = ip_json("route", "get", node)[0]
+    if "gateway" in route:
+        die(f"{node} is behind {route['gateway']}, not on a segment this host is on")
+    dev = route["dev"]
+    for a in ip_json("-4", "addr", "show", "dev", dev)[0]["addr_info"]:
+        net = ipaddress.ip_interface(f"{a['local']}/{a['prefixlen']}").network
+        if ipaddress.ip_address(node) in net:
+            bcast = str(net.broadcast_address)
+            break
+    else:
+        die(f"no address on {dev} in {node}'s network")
+    payload = b"\xff" * 6 + bytes.fromhex(re.sub("[:-]", "", mac)) * 16
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        s.sendto(payload, (bcast, 9))
+    print(f"magic packet for {mac.lower()} sent to {bcast} on {dev}")
+
+
+if __name__ == "__main__":
+    main()

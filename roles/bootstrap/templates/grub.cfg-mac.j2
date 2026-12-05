@@ -6,6 +6,13 @@
 set default=0
 set timeout=0
 
+{% if item.local_boot | default(false) %}
+# Disarmed: hand back to the firmware, which boots the next entry (the disk).
+# deevnet.builder `make hypervisor-install` arms this file for one install.
+menuentry "Boot from local disk" {
+    exit
+}
+{% else %}
 menuentry "{{ item.image_name }}" {
     linux /{{ item.dest_subdir }}/vmlinuz \
         ip=dhcp \
@@ -13,3 +20,4 @@ menuentry "{{ item.image_name }}" {
         {{ item.boot_options }}
     initrd /{{ item.dest_subdir }}/initrd.img
 }
+{% endif %}
