@@ -197,7 +197,18 @@
           {% endfor %}
           Report: {{ discovery_report_dir }}/{{ inventory_hostname }}.yml
 
+    # --no-block queues the shutdown and returns. A backgrounded `nohup ...
+    # poweroff` is killed with the SSH session and never runs.
     - name: Power the node off
-      ansible.builtin.raw: nohup sh -c 'sleep 2; systemctl poweroff' >/dev/null 2>&1 &
+      ansible.builtin.raw: systemctl --no-block poweroff
       changed_when: true
+      when: discovery_poweroff | bool
+
+    - name: Check the node went down
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: 22
+        state: stopped
+        timeout: 120
+      delegate_to: localhost
       when: discovery_poweroff | bool
