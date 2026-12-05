@@ -1,4 +1,4 @@
-.PHONY: help default host-keys host-keys-install discover-hw hypervisor-bootstrap hypervisor-install hypervisor-disarm pve-nag deps deps-force build check install-dev install-user rebuild apply list \
+.PHONY: help default host-keys host-keys-install discover-hw hypervisor-bootstrap hypervisor-install hypervisor-disarm hypervisor-access pve-nag deps deps-force build check install-dev install-user rebuild apply list \
         publish clean-deps clean-project deep-clean all bootstrap-auth core-auth \
         update-watch update-watch-now update-watch-show update-watch-dry-run update-watch-ack update-watch-triage \
         health-watch health-watch-now health-watch-dry-run \
@@ -81,6 +81,8 @@ help:
 "  hypervisor-disarm NODE=<host>" \
 "      Put a node's PXE entry back to booting its disk (after an interrupted install)" \
 "  hypervisor-bootstrap LIMIT=<host> [ALLOW_CREATE=1]" \
+"  hypervisor-access LIMIT=<host> [ISSUE_TOKENS=1]" \
+"      Proxmox roles, users, tokens, ACLs; ISSUE_TOKENS=1 issues the automation token into the host vault" \
 "      First contact with a freshly installed hypervisor, as root (repos, packages, WoL, boot order)" \
 "" \
 "  pve-nag" \
@@ -263,6 +265,15 @@ hypervisor-disarm: install-dev
 	@ANSIBLE_COLLECTIONS_PATH="$(PROJECT_COLLECTIONS_PATH):$(USER_COLLECTIONS_PATH)" \
 	  ansible-playbook playbooks/hypervisor-install.yml --limit '$(NODE)' \
 	  -e hypervisor_install_disarm_only=true
+
+# A hypervisor's Proxmox roles, users, tokens and ACLs (site.yml, tag
+# proxmox-access). ISSUE_TOKENS=1 issues its missing automation token into its
+# host vault file (absent or decrypted); then `make vault` in the inventory.
+hypervisor-access: install-dev
+	@test -n "$(LIMIT)" || { echo "usage: make hypervisor-access LIMIT=<host> [ISSUE_TOKENS=1]" >&2; exit 2; }
+	@ANSIBLE_COLLECTIONS_PATH="$(PROJECT_COLLECTIONS_PATH):$(USER_COLLECTIONS_PATH)" \
+	  ansible-playbook playbooks/site.yml --limit '$(LIMIT)' --tags proxmox-access \
+	  $(if $(ISSUE_TOKENS),-e proxmox_node_access_issue_tokens=true,)
 
 pve-nag: install-dev
 	@ANSIBLE_COLLECTIONS_PATH="$(PROJECT_COLLECTIONS_PATH):$(USER_COLLECTIONS_PATH)" \
