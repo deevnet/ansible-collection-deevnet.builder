@@ -90,20 +90,25 @@
 
 # --- UEFI boot order ----------------------------------------------------------
 - name: Put UEFI PXE IPv4 first in the boot order
-  ansible.builtin.shell: |
-    set -euo pipefail
-    out=$(efibootmgr)
-    order=$(sed -n 's/^BootOrder: //p' <<<"$out")
-    # By device path, not label (Dell calls it "Onboard NIC(IPV4)"): the
-    # entry for this NIC's MAC over IPv4.
-    pxe=$(grep -iE '^Boot[0-9A-F]{4}' <<<"$out" | grep -i 'MAC({{ proxmox_node_bootstrap_wol_mac | replace(':', '') }},' | grep -i '/IPv4(' | head -1 | cut -c5-8)
-    [ -n "$pxe" ] || { echo "no UEFI IPv4 network boot entry for {{ proxmox_node_bootstrap_wol_mac }}" >&2; exit 2; }
-    new="$pxe$(tr ',' '\n' <<<"$order" | grep -vx "$pxe" | sed 's/^/,/' | tr -d '\n')"
-    if [ "$order" = "$new" ]; then echo "unchanged $order"; exit 0; fi
-    efibootmgr -o "$new" >/dev/null
-    echo "changed $order -> $new"
-  args:
+  ansible.builtin.shell:
     executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      out=$(efibootmgr)
+      order=$(sed -n 's/^BootOrder: //p' <<<"$out")
+      # By device path, not label (Dell calls it "Onboard NIC(IPV4)"): the
+      # entry for the wired NIC MAC over IPv4.
+      pxe=$(grep -iE '^Boot[0-9A-F]{4}' <<<"$out" | grep -i "MAC(${PXE_MAC}," | grep -i '/IPv4(' | head -1 | cut -c5-8)
+      [ -n "$pxe" ] || { echo "no UEFI IPv4 network boot entry for MAC ${PXE_MAC}" >&2; exit 2; }
+      new="$pxe$(tr ',' '\n' <<<"$order" | grep -vx "$pxe" | sed 's/^/,/' | tr -d '\n')"
+      if [ "$order" = "$new" ]; then echo "unchanged $order"; exit 0; fi
+      efibootmgr -o "$new" >/dev/null
+      echo "changed $order -> $new"
+  # cmd: rather than a free-form argument, and values in the environment
+  # rather than templated in: ansible-core 2.18 tokenizes a free-form shell
+  # argument, quotes in comments included, and fails on unbalanced ones.
+  environment:
+    PXE_MAC: "{{ proxmox_node_bootstrap_wol_mac | replace(':', '') }}"
   register: _bootorder
   changed_when: _bootorder.stdout is match('changed')
   when: proxmox_node_pxe_first | bool
