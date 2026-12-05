@@ -1,0 +1,96 @@
+---
+# Report a hypervisor's orphaned guest volumes, and remove them on request.
+#
+#   make hypervisor-orphans LIMIT=dv02hyp003p01                              # report
+#   make hypervisor-orphans LIMIT=dv02hyp003p01 REMOVE=1 CONFIRM=dv02hyp003p01  # remove
+#
+# An orphan is a guest volume (vm-, base-, subvol- ...) whose VMID is no guest,
+# VM or container, on the node. An OS reinstall makes them: the data disk's
+# volumes survive, but guest definitions in /etc/pve do not, and every guest is
+# rebuilt from code (Hypervisor Storage standard). A volume a rebuilt guest
+# should take back is not an orphan once that guest exists again.
+#
+# Reports by default and changes nothing. REMOVE=1 frees every orphan it
+# lists, with `pvesm free`, only with CONFIRM=<the node>: what it removes
+# cannot be recovered.
+
+- name: Report or remove a hypervisor's orphaned guest volumes
+  hosts: hypervisors
+  gather_facts: false
+  become: true
+
+  vars:
+    hypervisor_orphans_remove: false
+    hypervisor_orphans_confirm: ""
+
+  pre_tasks:
+    - name: Refuse to run without a --limit, and to remove without CONFIRM
+      ansible.builtin.assert:
+        that:
+          - ansible_limit is defined
+          - not (hypervisor_orphans_remove | bool)
+            or (ansible_play_hosts_all | length == 1 and hypervisor_orphans_confirm == inventory_hostname)
+        fail_msg: >-
+          Name the node: make hypervisor-orphans LIMIT=<host>. Removing needs one
+          node, named twice: REMOVE=1 CONFIRM=<host>.
+        quiet: true
+
+  tasks:
+    - name: Read the node's guests
+      ansible.builtin.command:
+        argv: [pvesh, get, "/nodes/{{ proxmox_node }}/{{ item }}", --output-format, json]
+      loop: [qemu, lxc]
+      register: _guests
+      changed_when: false
+      check_mode: false
+
+    - name: Read the node's storages that hold guest volumes
+      ansible.builtin.command:
+        argv: [pvesh, get, "/nodes/{{ proxmox_node }}/storage", --enabled, "1", --output-format, json]
+      register: _storages
+      changed_when: false
+      check_mode: false
+
+    - name: Read each storage's guest volumes
+      ansible.builtin.command:
+        argv: [pvesh, get, "/nodes/{{ proxmox_node }}/storage/{{ item }}/content", --output-format, json]
+      loop: >-
+        {{ _storages.stdout | from_json
+           | selectattr('active', 'defined') | selectattr('active', 'equalto', 1)
+           | selectattr('content', 'search', 'images|rootdir')
+           | map(attribute='storage') | sort | list }}
+      register: _content
+      changed_when: false
+      check_mode: false
+
+    # Built as JSON and parsed: a multi-line template is a string, not a list.
+    # A guest volume is one with a VMID: some PVE versions also give vtype vm-vol,
+    # others leave vtype out, so it is not relied on.
+    - name: Find the orphans
+      ansible.builtin.set_fact:
+        _orphans: "{{ _orphans_json | from_json }}"
+      vars:
+        _orphans_json: >-
+          {% set vmids = [] %}{% for g in _guests.results %}{% for v in (g.stdout | from_json) %}{% set _ = vmids.append(v.vmid | int) %}{% endfor %}{% endfor %}
+          {% set out = [] %}{% for s in _content.results %}{% for v in (s.stdout | from_json) %}{% if (v.vmid | default(0) | int) > 0 and (v.vmid | int) not in vmids %}{% set _ = out.append({'volid': v.volid, 'vmid': v.vmid | int, 'gib': ((v.size | default(0) | int) / 1073741824) | round(1)}) %}{% endif %}{% endfor %}{% endfor %}
+          {{ out | sort(attribute='volid') | to_json }}
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}:
+          {% if _orphans | length == 0 %}no orphaned guest volumes{% else %}{{ _orphans | length }} orphaned
+          guest volume(s), {{ _orphans | map(attribute='gib') | sum | round(1) }} GiB:
+          {% for o in _orphans %}{{ o.volid }} (VMID {{ o.vmid }}, {{ o.gib }} GiB){{ '; ' if not loop.last }}{% endfor %}.
+          {{ 'Removing them now.' if hypervisor_orphans_remove | bool else
+             'Nothing removed. To remove them: make hypervisor-orphans LIMIT=' ~ inventory_hostname
+             ~ ' REMOVE=1 CONFIRM=' ~ inventory_hostname }}{% endif %}
+
+    - name: Remove the orphans
+      ansible.builtin.command:
+        argv: [pvesm, free, "{{ item.volid }}"]
+      loop: "{{ _orphans }}"
+      loop_control:
+        label: "{{ item.volid }}"
+      changed_when: true
+      when: hypervisor_orphans_remove | bool

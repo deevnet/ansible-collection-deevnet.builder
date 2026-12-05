@@ -1,4 +1,4 @@
-.PHONY: help default host-keys host-keys-install discover-hw hypervisor-bootstrap hypervisor-install hypervisor-disarm hypervisor-access pve-nag deps deps-force build check install-dev install-user rebuild apply list \
+.PHONY: help default host-keys host-keys-install discover-hw hypervisor-bootstrap hypervisor-install hypervisor-disarm hypervisor-access hypervisor-orphans pve-nag deps deps-force build check install-dev install-user rebuild apply list \
         publish clean-deps clean-project deep-clean all bootstrap-auth core-auth \
         update-watch update-watch-now update-watch-show update-watch-dry-run update-watch-ack update-watch-triage \
         health-watch health-watch-now health-watch-dry-run \
@@ -82,6 +82,9 @@ help:
 "      Put a node's PXE entry back to booting its disk (after an interrupted install)" \
 "  hypervisor-bootstrap LIMIT=<host> [ALLOW_CREATE=1]" \
 "  hypervisor-access LIMIT=<host> [ISSUE_TOKENS=1]" \
+"      Proxmox roles, users, tokens, ACLs; ISSUE_TOKENS=1 issues the automation token into the host vault" \
+"  hypervisor-orphans LIMIT=<host> [REMOVE=1 CONFIRM=<host>]" \
+"      Report guest volumes no guest owns (as after a reinstall); REMOVE=1 frees them" \
 "      Proxmox roles, users, tokens, ACLs; ISSUE_TOKENS=1 issues the automation token into the host vault" \
 "      First contact with a freshly installed hypervisor, as root (repos, packages, WoL, boot order)" \
 "" \
@@ -274,6 +277,14 @@ hypervisor-access: install-dev
 	@ANSIBLE_COLLECTIONS_PATH="$(PROJECT_COLLECTIONS_PATH):$(USER_COLLECTIONS_PATH)" \
 	  ansible-playbook playbooks/site.yml --limit '$(LIMIT)' --tags proxmox-access \
 	  $(if $(ISSUE_TOKENS),-e proxmox_node_access_issue_tokens=true,)
+
+# A hypervisor's orphaned guest volumes (no guest has their VMID), as after an
+# OS reinstall. Reports only; REMOVE=1 CONFIRM=<host> frees them.
+hypervisor-orphans: install-dev
+	@test -n "$(LIMIT)" || { echo "usage: make hypervisor-orphans LIMIT=<host> [REMOVE=1 CONFIRM=<host>]" >&2; exit 2; }
+	@ANSIBLE_COLLECTIONS_PATH="$(PROJECT_COLLECTIONS_PATH):$(USER_COLLECTIONS_PATH)" \
+	  ansible-playbook playbooks/hypervisor-orphans.yml --limit '$(LIMIT)' \
+	  $(if $(REMOVE),-e hypervisor_orphans_remove=true -e hypervisor_orphans_confirm='$(CONFIRM)',)
 
 pve-nag: install-dev
 	@ANSIBLE_COLLECTIONS_PATH="$(PROJECT_COLLECTIONS_PATH):$(USER_COLLECTIONS_PATH)" \
