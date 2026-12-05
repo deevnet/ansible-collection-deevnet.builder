@@ -1,0 +1,125 @@
+---
+# --- APT sources --------------------------------------------------------------
+# PVE 9 (Debian 13) uses deb822 .sources files.
+- name: Disable the enterprise and Ceph enterprise repositories
+  ansible.builtin.lineinfile:
+    path: "/etc/apt/sources.list.d/{{ item }}"
+    regexp: '^Enabled:'
+    line: 'Enabled: false'
+  loop: [pve-enterprise.sources, ceph.sources]
+  failed_when: false
+  when: proxmox_node_bootstrap_no_subscription_repo | bool
+
+- name: Add the no-subscription repository
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/pve-no-subscription.sources
+    mode: "0644"
+    content: |
+      Types: deb
+      URIs: http://download.proxmox.com/debian/pve
+      Suites: {{ ansible_facts['distribution_release'] }}
+      Components: pve-no-subscription
+      Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
+  when: proxmox_node_bootstrap_no_subscription_repo | bool
+
+# --- Packages -----------------------------------------------------------------
+- name: Install the packages the node needs
+  ansible.builtin.apt:
+    name: "{{ proxmox_node_bootstrap_packages }}"
+    update_cache: true
+    cache_valid_time: 3600
+
+# PVE runs one dnsmasq per SDN zone from its own config; Debian's system-wide
+# instance binds :53 and competes with them.
+- name: Disable Debian's system-wide dnsmasq
+  ansible.builtin.systemd_service:
+    name: dnsmasq
+    state: stopped
+    enabled: false
+  when: "'dnsmasq' in proxmox_node_bootstrap_packages"
+
+- name: Enable frr
+  ansible.builtin.systemd_service:
+    name: frr
+    state: started
+    enabled: true
+  when: "'frr' in proxmox_node_bootstrap_packages"
+
+# --- Wake-on-LAN --------------------------------------------------------------
+# The physical NIC: vmbr0 and its VLAN sub-interfaces (vmbr0.50) carry the
+# same MAC and report type `ether` too, but only a physical NIC has a driver
+# module.
+- name: Find the wired NIC by its inventory MAC
+  ansible.builtin.set_fact:
+    _wol_nic: >-
+      {{ ansible_facts['interfaces']
+         | map('regex_replace', '-', '_')
+         | select('in', ansible_facts.keys() | list)
+         | map('extract', ansible_facts)
+         | selectattr('macaddress', 'defined')
+         | selectattr('macaddress', 'equalto', proxmox_node_bootstrap_wol_mac)
+         | selectattr('type', 'equalto', 'ether')
+         | selectattr('module', 'defined')
+         | map(attribute='device') | sort | first | default('') }}
+  when: proxmox_node_bootstrap_wol
+
+- name: Fail if the wired NIC is not found
+  ansible.builtin.assert:
+    that: _wol_nic | length > 0
+    fail_msg: "No physical NIC with MAC {{ proxmox_node_bootstrap_wol_mac }} on {{ inventory_hostname }}"
+    quiet: true
+  when: proxmox_node_bootstrap_wol
+
+- name: Keep Wake-on-LAN on across reboots
+  ansible.builtin.template:
+    src: deevnet-wol.service.j2
+    dest: /etc/systemd/system/deevnet-wol.service
+    mode: "0644"
+  register: _wol_unit
+  when: proxmox_node_bootstrap_wol
+
+- name: Enable and run the Wake-on-LAN unit
+  ansible.builtin.systemd_service:
+    name: deevnet-wol.service
+    enabled: true
+    state: "{{ 'restarted' if _wol_unit is changed else 'started' }}"
+    daemon_reload: "{{ _wol_unit is changed }}"
+  # In check mode the unit was never written, so there is nothing to start.
+  ignore_errors: "{{ ansible_check_mode }}"
+  when: proxmox_node_bootstrap_wol
+
+# --- UEFI boot order ----------------------------------------------------------
+- name: Put UEFI PXE IPv4 first in the boot order
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      out=$(efibootmgr)
+      order=$(sed -n 's/^BootOrder: //p' <<<"$out")
+      # By device path, not label (Dell calls it "Onboard NIC(IPV4)"): the
+      # entry for the wired NIC MAC over IPv4.
+      pxe=$(grep -iE '^Boot[0-9A-F]{4}' <<<"$out" | grep -i "MAC(${PXE_MAC}," | grep -i '/IPv4(' | head -1 | cut -c5-8)
+      [ -n "$pxe" ] || { echo "no UEFI IPv4 network boot entry for MAC ${PXE_MAC}" >&2; exit 2; }
+      new="$pxe$(tr ',' '\n' <<<"$order" | grep -vx "$pxe" | sed 's/^/,/' | tr -d '\n')"
+      if [ "$order" = "$new" ]; then echo "unchanged $order"; exit 0; fi
+      efibootmgr -o "$new" >/dev/null
+      echo "changed $order -> $new"
+  # cmd: rather than a free-form argument, and values in the environment
+  # rather than templated in: ansible-core 2.18 tokenizes a free-form shell
+  # argument, quotes in comments included, and fails on unbalanced ones.
+  environment:
+    PXE_MAC: "{{ proxmox_node_bootstrap_wol_mac | replace(':', '') }}"
+  register: _bootorder
+  changed_when: _bootorder.stdout is match('changed')
+  when: proxmox_node_pxe_first | bool
+
+# --- Root password ------------------------------------------------------------
+# Installed locked (the install media hold no secret). Set here from the
+# node's vault, for the console and the web UI.
+- name: Set root's password from the vault
+  ansible.builtin.user:
+    name: root
+    password: "{{ proxmox_node_bootstrap_root_password_hash }}"
+    update_password: always
+  no_log: true
+  when: proxmox_node_bootstrap_root_password_hash | length > 0

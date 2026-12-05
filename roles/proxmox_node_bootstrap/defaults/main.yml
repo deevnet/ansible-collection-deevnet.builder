@@ -1,0 +1,35 @@
+---
+# First contact with a freshly installed Proxmox node, as root (the answer file
+# gives root a_autoprov's key). What the hand-run configure.sh did, as a role,
+# plus what a hands-free node needs. proxmox_node_base runs after it in the
+# same play, for the automation account, hosts and resolver.
+
+# A fresh PVE points at the enterprise repository, which 401s without a
+# subscription and breaks every apt-get. Set false only with a subscription.
+proxmox_node_bootstrap_no_subscription_repo: true
+
+# sudo      Debian's PVE image ships without it, so `become` cannot work
+# frr       EVPN control plane; an SDN EVPN zone will not come up without it
+# dnsmasq   per-VNet DHCP/DNS for SDN; without it fabric IPAM leases nothing
+# ethtool   keeps Wake-on-LAN on (deevnet-wol.service)
+proxmox_node_bootstrap_packages:
+  - sudo
+  - frr
+  - dnsmasq
+  - ethtool
+
+# The wired NIC, by its inventory MAC. Its physical interface (not vmbr0, which
+# carries the same MAC) gets Wake-on-LAN on every boot.
+proxmox_node_bootstrap_wol_mac: "{{ infrastructure.interfaces.eth0.mac | lower }}"
+proxmox_node_bootstrap_wol: "{{ env.interfaces.eth0.wol | default(false) | bool }}"
+
+# Put the UEFI PXE IPv4 entry ahead of the disk. Only for a node installed
+# hands-free over PXE: its per-MAC GRUB entry boots the local disk unless the
+# node is armed for an install. The Proxmox installer adds its own `proxmox`
+# entry first, which would quietly undo network-first. Default off, so a node
+# with no per-MAC entry keeps booting its disk.
+proxmox_node_pxe_first: false
+
+# Root's password, from the node's vault. Unset, root stays as installed:
+# locked, key only.
+proxmox_node_bootstrap_root_password_hash: "{{ vault_pve_root_password_hash | default('') }}"

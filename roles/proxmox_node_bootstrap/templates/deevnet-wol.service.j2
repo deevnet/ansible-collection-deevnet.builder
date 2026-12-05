@@ -1,0 +1,14 @@
+# {{ ansible_managed }}
+# Wake-on-LAN (magic packet) on the wired NIC on every boot. The driver can
+# clear it at shutdown, and the Builder wakes this node to install it.
+[Unit]
+Description=Deevnet: Wake-on-LAN on {{ _wol_nic }}
+After=network-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/ethtool -s {{ _wol_nic }} wol g
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

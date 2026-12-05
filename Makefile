@@ -1,4 +1,4 @@
-.PHONY: help default host-keys host-keys-install discover-hw pve-nag deps deps-force build check install-dev install-user rebuild apply list \
+.PHONY: help default host-keys host-keys-install discover-hw hypervisor-bootstrap pve-nag deps deps-force build check install-dev install-user rebuild apply list \
         publish clean-deps clean-project deep-clean all bootstrap-auth core-auth \
         update-watch update-watch-now update-watch-show update-watch-dry-run update-watch-ack update-watch-triage \
         health-watch health-watch-now health-watch-dry-run \
@@ -75,6 +75,9 @@ help:
 "" \
 "  discover-hw LIMIT=<host> [OFF=1]" \
 "      Read a node's NICs, disks and BIOS from the PXE discovery boot (writes no disk)" \
+"" \
+"  hypervisor-bootstrap LIMIT=<host>" \
+"      First contact with a freshly installed hypervisor, as root (repos, packages, WoL, boot order)" \
 "" \
 "  pve-nag" \
 "      Turn off the Proxmox web UI subscription popup on every hypervisor" \
@@ -222,6 +225,13 @@ discover-hw: install-dev
 	  $(if $(OFF),-e discovery_poweroff=true,)
 
 # ---------- Proxmox ----------
+# First contact with a freshly installed hypervisor, as root: repos, packages,
+# Wake-on-LAN, UEFI boot order, root password, then the automation account.
+hypervisor-bootstrap: install-dev
+	@test -n "$(LIMIT)" || { echo "usage: make hypervisor-bootstrap LIMIT=<host>" >&2; exit 2; }
+	@ANSIBLE_COLLECTIONS_PATH="$(PROJECT_COLLECTIONS_PATH):$(USER_COLLECTIONS_PATH)" \
+	  ansible-playbook playbooks/hypervisor-bootstrap.yml --limit '$(LIMIT)'
+
 pve-nag: install-dev
 	@ANSIBLE_COLLECTIONS_PATH="$(PROJECT_COLLECTIONS_PATH):$(USER_COLLECTIONS_PATH)" \
 	  ansible-playbook playbooks/site.yml --limit hypervisors --tags nag
