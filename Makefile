@@ -1,4 +1,4 @@
-.PHONY: help default host-keys host-keys-install discover-hw hypervisor-bootstrap hypervisor-install pve-nag deps deps-force build check install-dev install-user rebuild apply list \
+.PHONY: help default host-keys host-keys-install discover-hw hypervisor-bootstrap hypervisor-install hypervisor-disarm pve-nag deps deps-force build check install-dev install-user rebuild apply list \
         publish clean-deps clean-project deep-clean all bootstrap-auth core-auth \
         update-watch update-watch-now update-watch-show update-watch-dry-run update-watch-ack update-watch-triage \
         health-watch health-watch-now health-watch-dry-run \
@@ -78,6 +78,8 @@ help:
 "" \
 "  hypervisor-install NODE=<host> CONFIRM=<host> [POWEROFF=1]" \
 "      Install Proxmox hands-free over PXE (ERASES the OS disk), then bootstrap it" \
+"  hypervisor-disarm NODE=<host>" \
+"      Put a node's PXE entry back to booting its disk (after an interrupted install)" \
 "  hypervisor-bootstrap LIMIT=<host>" \
 "      First contact with a freshly installed hypervisor, as root (repos, packages, WoL, boot order)" \
 "" \
@@ -251,6 +253,14 @@ hypervisor-install: install-dev
 	  $(if $(POWEROFF),-e hypervisor_install_poweroff=true,)
 	$(if $(NO_BOOTSTRAP),,@ANSIBLE_COLLECTIONS_PATH="$(PROJECT_COLLECTIONS_PATH):$(USER_COLLECTIONS_PATH)" \
 	  ansible-playbook playbooks/hypervisor-bootstrap.yml --limit '$(NODE)')
+
+# Put a node's PXE entry back to booting its disk: for a hypervisor-install
+# run that was interrupted while the node was armed.
+hypervisor-disarm: install-dev
+	@test -n "$(NODE)" || { echo "usage: make hypervisor-disarm NODE=<host>" >&2; exit 2; }
+	@ANSIBLE_COLLECTIONS_PATH="$(PROJECT_COLLECTIONS_PATH):$(USER_COLLECTIONS_PATH)" \
+	  ansible-playbook playbooks/hypervisor-install.yml --limit '$(NODE)' \
+	  -e hypervisor_install_disarm_only=true
 
 pve-nag: install-dev
 	@ANSIBLE_COLLECTIONS_PATH="$(PROJECT_COLLECTIONS_PATH):$(USER_COLLECTIONS_PATH)" \
