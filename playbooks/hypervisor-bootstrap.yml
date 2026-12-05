@@ -11,8 +11,15 @@
 #                            boot order (proxmox_node_pxe_first), root password
 #   proxmox_node_base        node name check, /etc/hosts, resolver,
 #                            a_autoprov with its key and sudo
+#   proxmox_node_storage     the data disk's volume group, thin pool and PVE
+#                            storage entries (proxmox_node_storage). After a
+#                            reinstall the data disk's volume group is found
+#                            as it is and only the storage entries, which
+#                            lived on the OS disk, are put back
 #
 #   make hypervisor-bootstrap LIMIT=dv02hyp003p01
+#   make hypervisor-bootstrap LIMIT=dv02hyp003p01 ALLOW_CREATE=1   # first build:
+#       create the data disk's volume group (a blank disk only; never wipes)
 #
 # Safe to re-run. A reinstalled node has a new SSH host key, so this play does
 # not check it; record the new one with `make host-keys LIMIT=<node>` after.
@@ -36,6 +43,8 @@
   roles:
     - proxmox_node_bootstrap
     - proxmox_node_base
+    - role: proxmox_node_storage
+      become: true
 
   post_tasks:
     - name: Check a_autoprov can sudo
