@@ -52,9 +52,27 @@
         timeout: "{{ discovery_wait_timeout }}"
       delegate_to: localhost
 
-    - name: Refuse anything that is not the discovery boot
+    # sshd answers before the kickstart's %pre has run, so wait for its marker
+    # rather than failing on it. A node that never shows it is not in the
+    # discovery boot.
+    - name: Wait for the discovery boot's %pre to have run
       ansible.builtin.raw: test -f /tmp/discovery-pre.log
+      register: _marker
+      until: _marker.rc == 0
+      retries: "{{ (discovery_wait_timeout | int / 10) | int }}"
+      delay: 10
+      failed_when: _marker.rc != 0
       changed_when: false
+
+    - name: Check the node refuses root without a key
+      ansible.builtin.command: >-
+        ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+        -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive,none
+        -o ConnectTimeout=10 root@{{ ansible_host }} true
+      register: _nokey
+      failed_when: _nokey.rc == 0
+      changed_when: false
+      delegate_to: localhost
 
     # One line per fact. A MAC is the NIC's permanent address (`permaddr`):
     # the installer randomizes the wireless MAC, so the live one is not the

@@ -1,7 +1,7 @@
 # Discovery boot - Managed by Ansible - DO NOT EDIT MANUALLY
 #
 # NOT AN INSTALL. A node PXE-boots the Fedora installer with this kickstart
-# and `inst.sshd` to have its hardware read, before it is declared in full:
+# and `inst.sshd` (key only, set below) to have its hardware read, before it is declared in full:
 # every NIC with its MAC (wired and wireless), every disk with its
 # /dev/disk/by-id names, and the BIOS. playbooks/discover-hardware.yml then
 # logs in as root and gathers them.
@@ -23,6 +23,15 @@ curl --connect-timeout 10 --max-time 30 -fsSL \
   "{{ bootstrap_artifact_server }}/keys/ssh/a_autoprov_rsa.pub" \
   -o /root/.ssh/authorized_keys
 chmod 0600 /root/.ssh/authorized_keys
+
+# Key only. The installer's sshd (inst.sshd) lets root in with no password at
+# all (sshd_config.anaconda: PermitEmptyPasswords yes). Put key-only settings
+# first, where sshd's first match wins, and reload it. It is open with no
+# password from sshd's start until this runs, a minute or so: an installer in
+# RAM, on the management VLAN, with no secrets on it.
+sed -i '1i PasswordAuthentication no\nPermitEmptyPasswords no\nKbdInteractiveAuthentication no\nPermitRootLogin prohibit-password' \
+  /etc/ssh/sshd_config.anaconda
+systemctl reload anaconda-sshd.service
 
 # Hold here for good. Anaconda runs nothing past %pre while this waits, so no
 # install can start, even if the play is never run.
