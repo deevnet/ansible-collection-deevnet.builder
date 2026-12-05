@@ -1,0 +1,48 @@
+---
+# First contact with a freshly installed hypervisor, as root.
+#
+# The unattended install (deevnet-image-factory `make proxmox-pve-node`) leaves
+# a node on its static address with root locked and a_autoprov's key on root,
+# and nothing else: no sudo, no automation account, the enterprise repository.
+# This play takes it from there to a node the hypervisors play can drive, and
+# replaces the hand-run bootstrap/pve/*-configure.sh:
+#
+#   proxmox_node_bootstrap   repos, packages, dnsmasq/frr, Wake-on-LAN, UEFI
+#                            boot order (proxmox_node_pxe_first), root password
+#   proxmox_node_base        node name check, /etc/hosts, resolver,
+#                            a_autoprov with its key and sudo
+#
+#   make hypervisor-bootstrap LIMIT=dv02hyp003p01
+#
+# Safe to re-run. A reinstalled node has a new SSH host key, so this play does
+# not check it; record the new one with `make host-keys LIMIT=<node>` after.
+
+- name: Bootstrap a freshly installed hypervisor (as root)
+  hosts: hypervisors_pending:hypervisors
+  gather_facts: true
+  become: false
+  vars:
+    ansible_user: root
+    ansible_ssh_common_args: "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+
+  pre_tasks:
+    - name: Refuse to run without a --limit
+      ansible.builtin.assert:
+        that: ansible_limit is defined
+        fail_msg: "Name the node: make hypervisor-bootstrap LIMIT=<host>"
+        quiet: true
+      run_once: true
+
+  roles:
+    - proxmox_node_bootstrap
+    - proxmox_node_base
+
+  post_tasks:
+    - name: Check a_autoprov can sudo
+      ansible.builtin.command: >-
+        ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+        -o ConnectTimeout=10 a_autoprov@{{ ansible_host }} sudo -n id -un
+      register: _sudo
+      failed_when: _sudo.stdout != 'root'
+      changed_when: false
+      delegate_to: localhost
