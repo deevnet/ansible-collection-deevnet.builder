@@ -8,9 +8,10 @@
 # replaces the hand-run bootstrap/pve/*-configure.sh:
 #
 #   proxmox_node_bootstrap   repos, packages, dnsmasq/frr, Wake-on-LAN, UEFI
-#                            boot order (proxmox_node_pxe_first), root password
+#                            boot order (proxmox_node_pxe_first)
 #   proxmox_node_base        node name check, /etc/hosts, resolver,
-#                            a_autoprov with its key and sudo
+#                            a_autoprov with its key and sudo, root's
+#                            password from the vault
 #   proxmox_node_storage     the data disk's volume group, thin pool and PVE
 #                            storage entries (proxmox_node_storage). After a
 #                            reinstall the data disk's volume group is found
