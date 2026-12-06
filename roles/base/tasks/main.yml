@@ -28,6 +28,7 @@
       - htop
       - sysstat
       - lsof
+      - smartmontools   # Hardware discovery reads drives with smartctl (ADR-0056)
       - strace
       - lvm2
       - xfsprogs
