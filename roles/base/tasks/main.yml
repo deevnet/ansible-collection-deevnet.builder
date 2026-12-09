@@ -33,6 +33,9 @@
       - lvm2
       - xfsprogs
       - e2fsprogs
+      - dosfstools      # Labels a tenant setup bundle's FAT card (deevnet.mgmt make bundle-copy)
+      - exfatprogs      # The same on an exFAT card or stick
+      - zip             # Packs a tenant setup bundle (deevnet.mgmt make admit)
       - ca-certificates
       - openssl
       - gnupg2
