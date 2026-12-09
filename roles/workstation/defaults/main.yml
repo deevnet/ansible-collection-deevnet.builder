@@ -69,6 +69,7 @@ iso_packages:
   - genisoimage
   - xorriso
   - syslinux
+  - cloud-utils-growpart  # grows a Pi image's root partition (image factory's pi-resize-*)
 
 # X11 over SSH (dev_tools.yml)
 x11_packages:
