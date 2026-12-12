@@ -21,10 +21,20 @@ health_watch_config: /etc/deevnet/health-watch.json
 health_watch_state: "{{ health_watch_home }}/health-state.json"
 health_watch_check: "{{ update_watch_check | default('/usr/local/sbin/deevnet-watch-check') }}"
 
+# Same skip list as the update watcher's (update_watch defaults).
+# Hosts left out on purpose: in inventory, but not on the site's network (for
+# example hypervisors waiting to move to another site). A host that sets
+# `watch_skip_reason: "<why>"` in its host_vars is dropped from both watchers;
+# the reason is the record.
+watch_skipped_hosts: "{{ groups['all'] | map('extract', hostvars)
+                         | selectattr('watch_skip_reason', 'defined')
+                         | map(attribute='inventory_hostname') | list }}"
+
 # The hosts it asks: the same as the update watcher's.
-health_watch_targets: "{{ (groups['management_plane'] | default([]))
-                          + (groups['builder'] | default([]))
-                          + (groups['hypervisors'] | default([])) }}"
+health_watch_targets: "{{ ((groups['management_plane'] | default([]))
+                           + (groups['builder'] | default([]))
+                           + (groups['hypervisors'] | default([])))
+                           | reject('in', watch_skipped_hosts) | list }}"
 
 # Failed units that are known and accepted, by host: {host: [unit, ...]}.
 # Each one needs a reason beside it in inventory.
