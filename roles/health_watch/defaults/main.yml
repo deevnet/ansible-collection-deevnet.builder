@@ -37,7 +37,7 @@ health_watch_omada_host: "{{ (groups['network_controllers'] | default([]) | inte
 health_watch_probes:
   - {name: "Deevnet API alive", kind: alive, url: "{{ health_watch_api_url }}/healthz", verify: true}
   - {name: "Deevnet API database", kind: api-ready, url: "{{ health_watch_api_url }}/readyz", verify: true}
-# omada-api: UNDOCUMENTED /api/info tested-on 6.3.0.45 (as discover.yml reads it)
+# omada-api: UNDOCUMENTED /api/info tested-on 6.3.0.112 (as discover.yml reads it)
 health_watch_omada_probe:
   - {name: "Omada controller configured", kind: omada, url: "https://{{ hostvars[health_watch_omada_host]['ansible_host'] | default('') }}:8043/api/info", verify: "{{ site_verify_omada | default(false) }}"}
 
