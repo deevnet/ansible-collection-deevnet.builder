@@ -1,0 +1,7 @@
+---
+galaxy_info:
+  role_name: time_sync
+  description: Point chrony at the host's gateway (the core router) as its only NTP source
+  license: MIT
+  min_ansible_version: "2.14"
+dependencies: []

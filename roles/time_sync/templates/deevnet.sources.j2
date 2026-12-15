@@ -1,0 +1,5 @@
+# {{ ansible_managed }}
+# The site's NTP servers (deevnet.builder.time_sync, CHG-0123).
+{% for s in time_sync_servers %}
+server {{ s }} iburst
+{% endfor %}
