@@ -1,0 +1,28 @@
+---
+# The NTP servers this host syncs to, and the only ones (CHG-0123). By default
+# the gateway of the segment the host's address is on: the core router, which
+# answers NTP on every interface, and which every zone's firewall rules already
+# let a host reach. A host whose address is in no deevnet_vlans segment fails
+# with a message saying so; set this for it in host_vars.
+time_sync_servers: "{{ [ansible_host | deevnet.builder.vlan_gateway(deevnet_vlans)] }}"
+
+# Kept, and not commented out, in the main file: any other sourcedir (Debian's
+# /etc/chrony/sources.d is where this role writes). The distribution's pool and
+# server lines and the DHCP source directory are commented out, so a lease
+# from another network cannot add a source.
+time_sync_dhcp_sourcedir: /run/chrony-dhcp
+
+time_sync_conf:
+  RedHat: /etc/chrony.conf
+  Debian: /etc/chrony/chrony.conf
+time_sync_service:
+  RedHat: chronyd
+  Debian: chrony
+# Where the role's own sources file goes. Debian's chrony.conf already reads it;
+# on Fedora the role adds the sourcedir line.
+time_sync_sources_dir: /etc/chrony/sources.d
+
+# How long to wait, after a change, for chrony to select one of the servers.
+# chronyc waitsync: tries, at this many seconds apart.
+time_sync_wait_tries: 24
+time_sync_wait_interval: 5

@@ -1,0 +1,94 @@
+---
+# chrony takes its time from time_sync_servers and nothing else (CHG-0123).
+# Fedora (VMs, the Builder) and Debian (Proxmox) alike: the distribution's
+# chrony.conf is kept, its own sources are commented out, and this role's
+# servers go in a sources file beside it.
+
+- name: Learn the OS family
+  ansible.builtin.setup:
+    gather_subset: [min]
+  when: ansible_facts.os_family is not defined
+
+- name: Refuse an OS this role does not know
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.os_family in time_sync_conf
+      - time_sync_servers | length > 0
+    fail_msg: >-
+      time_sync knows {{ time_sync_conf.keys() | list }}, not {{ ansible_facts.os_family }},
+      or time_sync_servers is empty
+    quiet: true
+
+- name: Install chrony
+  ansible.builtin.package:
+    name: chrony
+    state: present
+  become: true
+
+- name: Make the sources directory
+  ansible.builtin.file:
+    path: "{{ time_sync_sources_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+
+- name: Write the site's servers
+  ansible.builtin.template:
+    src: deevnet.sources.j2
+    dest: "{{ time_sync_sources_dir }}/deevnet.sources"
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  notify: Restart chrony
+
+- name: Read the sources directory
+  ansible.builtin.lineinfile:
+    path: "{{ time_sync_conf[ansible_facts.os_family] }}"
+    regexp: '^sourcedir\s+{{ time_sync_sources_dir | regex_escape }}\s*$'
+    line: "sourcedir {{ time_sync_sources_dir }}"
+  become: true
+  notify: Restart chrony
+
+# Commented out rather than deleted, so the distribution's choice stays
+# readable in the file and putting it back is one character.
+- name: Comment out the distribution's own sources
+  ansible.builtin.replace:
+    path: "{{ time_sync_conf[ansible_facts.os_family] }}"
+    regexp: '^((?:pool|server|peer)\s.*|sourcedir\s+{{ time_sync_dhcp_sourcedir | regex_escape }}\s*)$'
+    replace: '#\1'
+  become: true
+  notify: Restart chrony
+
+- name: Restart chrony now if anything changed
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for chrony to select a server
+  ansible.builtin.command:
+    argv: [chronyc, waitsync, "{{ time_sync_wait_tries }}", "0", "0", "{{ time_sync_wait_interval }}"]
+  changed_when: false
+  when: not ansible_check_mode
+  become: true
+
+- name: Read chrony's sources
+  ansible.builtin.command:
+    argv: [chronyc, -n, -c, sources]
+  register: _time_sync_sources
+  changed_when: false
+  check_mode: false
+  become: true
+
+# -c sources: mode,state,address,... One line a source; state '*' is selected.
+- name: Check chrony uses the site's servers and nothing else
+  ansible.builtin.assert:
+    that:
+      - (_time_sync_sources.stdout_lines | map('split', ',') | map(attribute=2) | list | sort)
+        == (time_sync_servers | sort)
+      - _time_sync_sources.stdout_lines | map('split', ',') | map(attribute=1) | select('equalto', '*') | list | length == 1
+    fail_msg: >-
+      chrony's sources are {{ _time_sync_sources.stdout_lines }};
+      expected {{ time_sync_servers }}, one of them selected (*).
+    quiet: true
+  when: not ansible_check_mode

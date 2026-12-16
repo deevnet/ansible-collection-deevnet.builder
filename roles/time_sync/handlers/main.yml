@@ -1,0 +1,6 @@
+---
+- name: Restart chrony
+  ansible.builtin.service:
+    name: "{{ time_sync_service[ansible_facts.os_family] }}"
+    state: restarted
+  become: true

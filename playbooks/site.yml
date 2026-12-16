@@ -9,6 +9,9 @@
     # operator's scripts check the host they reach, a repaved Builder included.
     - role: ssh_known_hosts
       tags: [host_keys]
+    # NTP from the core router only, through the host's gateway (CHG-0123).
+    - role: time_sync
+      tags: [time_sync]
 
 # Before the watchers: they give the operator's account the discovery reports,
 # and on a freshly installed Builder that account does not exist until here.
@@ -68,6 +71,8 @@
   roles:
     - proxmox_node_base
     - site_trust
+    - role: time_sync
+      tags: [time_sync]
     # The web UI and API on a site certificate from the bootstrap intermediate
     # (ADR-0030 §3), so clients verify instead of skipping it.
     - role: proxmox_node_cert
