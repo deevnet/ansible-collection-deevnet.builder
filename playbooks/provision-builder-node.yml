@@ -6,7 +6,7 @@
 # the kickstart installation and rebooted.
 #
 # Prerequisites:
-# 1. Add the new host to your inventory (ansible-inventory-deevnet/mobile/hosts.yml):
+# 1. Add the new host to your inventory (ansible-inventory-deevnet.mobile/mobile/hosts.yml):
 #
 #    all:
 #      children:
@@ -32,7 +32,7 @@
 #
 # Usage:
 #   ansible-playbook playbooks/provision-builder-node.yml \
-#     -i ../ansible-inventory-deevnet/mobile \
+#     -i ../ansible-inventory-deevnet.mobile/mobile \
 #     -l n150-builder
 #
 # The playbook will:

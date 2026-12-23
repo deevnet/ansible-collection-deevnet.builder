@@ -75,7 +75,7 @@ Builder back in `network_controllers` for the recovery. Its play excludes
 
 ## Inventory
 
-This collection uses an **external inventory** from `ansible-inventory-deevnet`.
+This collection uses an **external inventory** from `ansible-inventory-deevnet.mobile`.
 
 The inventory repository contains substrate-level inventories (e.g., `dvntm/`, `dvnt/`) that cover primarily physical infrastructure, though not limited to physical hosts. Each substrate inventory follows deevnet conventions:
 
