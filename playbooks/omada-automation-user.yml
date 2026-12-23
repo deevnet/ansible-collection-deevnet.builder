@@ -4,7 +4,7 @@
 # Usage:
 #   cd ansible-collection-deevnet.builder
 #   ansible-playbook playbooks/omada-automation-user.yml
-#   # then, in ansible-inventory-deevnet:
+#   # then, in ansible-inventory-deevnet.mobile:
 #   make vault
 #
 # Why this account exists
@@ -34,7 +34,7 @@
     omada_user_email: "a_autoprov@deevnet.net"
     omada_user_role: admin_id
     omada_user_vault: >-
-      {{ playbook_dir }}/../../ansible-inventory-deevnet/mobile/group_vars/network_controllers/vault.yml
+      {{ playbook_dir }}/../../ansible-inventory-deevnet.mobile/mobile/group_vars/network_controllers/vault.yml
 
   tasks:
     # set_fact, NOT a vars: entry. A lookup in vars: is re-evaluated on EVERY
@@ -191,4 +191,4 @@
       ansible.builtin.debug:
         msg: >-
           Vault now holds {{ omada_user_name }}. It is DECRYPTED - run `make vault`
-          in ansible-inventory-deevnet before committing.
+          in ansible-inventory-deevnet.mobile before committing.

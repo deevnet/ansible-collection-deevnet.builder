@@ -11,7 +11,7 @@ The `omada_controller` role here is a cold fallback for the nms VM (ADR-0013), n
 ## Commands
 
 Run `make help` for build targets. The playbook requires the external inventory at
-`../ansible-inventory-deevnet/dvntm` (see `ansible.cfg`).
+`../ansible-inventory-deevnet.mobile/mobile` (see `ansible.cfg`).
 
 ## Key Patterns
 
