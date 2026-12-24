@@ -22,6 +22,11 @@ slack_agent_arch: amd64
 slack_agent_stage_dir: /srv/deevnet-http/binaries/deevnet-slack-agent
 slack_agent_bin_dir: /usr/local/bin
 
+# Used at the terminal when the kit is enrolled (the Slack Agent runbook page):
+# qrencode draws the authenticator link as a QR code for the phone.
+slack_agent_packages:
+  - qrencode
+
 # The operator the agent runs as: the workstation role's first dev_user.
 slack_agent_user: "{{ (dev_users | default([]) | first | default({})).name | default('') }}"
 slack_agent_home: "{{ (dev_users | default([]) | first | default({})).home | default('/home/' ~ slack_agent_user) }}"
