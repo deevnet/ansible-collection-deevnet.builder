@@ -15,7 +15,7 @@
 
 # The release to run. It must be staged on the control node first:
 #   make -C deevnet-slack-agent stage VERSION=<this>
-slack_agent_version: v0.1.0
+slack_agent_version: v0.1.1
 slack_agent_arch: amd64
 # The Builder's artifact tree: each binary and its .sha256, as CI published
 # them. The role checks one against the other before installing.
