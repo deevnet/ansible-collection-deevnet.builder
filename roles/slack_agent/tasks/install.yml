@@ -1,0 +1,57 @@
+---
+# The Builder never builds what it deploys: `make stage` in deevnet-slack-agent
+# fetched the release CI built, and the binaries are installed only if they
+# match the checksums CI published.
+
+- name: Fail early if the release is not staged
+  ansible.builtin.stat:
+    path: "{{ slack_agent_stage_dir }}/{{ item.0 }}-{{ slack_agent_version }}-linux-{{ slack_agent_arch }}{{ item.1 }}"
+    checksum_algorithm: sha256
+  loop: "{{ ['deevnet-slack-agent', 'deevnet-session-broker'] | product(['', '.sha256']) | list }}"
+  loop_control:
+    label: "{{ item.0 }}{{ item.1 }}"
+  register: _slack_agent_staged
+  delegate_to: localhost
+  become: false
+
+- name: Check the release is staged
+  ansible.builtin.assert:
+    that: _slack_agent_staged.results | map(attribute='stat.exists') | min
+    fail_msg: >-
+      deevnet-slack-agent {{ slack_agent_version }} is not staged in {{ slack_agent_stage_dir }}.
+      On the control node: make -C deevnet-slack-agent stage VERSION={{ slack_agent_version }}
+    quiet: true
+
+# results come in pairs: binary, then its .sha256.
+- name: Check each binary against its published checksum
+  ansible.builtin.assert:
+    that: >-
+      _slack_agent_staged.results[item * 2].stat.checksum ==
+      lookup('file', _slack_agent_staged.results[item * 2 + 1].stat.path).split()[0]
+    fail_msg: "{{ _slack_agent_staged.results[item * 2].stat.path }} does not match its published sha256: refusing to install it."
+    quiet: true
+  loop: [0, 1]
+
+- name: Install the agent and the broker
+  ansible.builtin.copy:
+    src: "{{ slack_agent_stage_dir }}/{{ item }}-{{ slack_agent_version }}-linux-{{ slack_agent_arch }}"
+    dest: "{{ slack_agent_bin_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - deevnet-slack-agent
+    - deevnet-session-broker
+  notify:
+    - Restart the session broker
+    - Restart the Slack agent
+
+# Ansible's vault-password script is the broker under another name: it asks
+# the broker over its socket, and the broker answers only Ansible.
+- name: The vault-password script
+  ansible.builtin.file:
+    src: "{{ slack_agent_bin_dir }}/deevnet-session-broker"
+    dest: "{{ slack_agent_bin_dir }}/deevnet-vault-pass"
+    state: link
+    owner: root
+    group: root

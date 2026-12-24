@@ -1,0 +1,25 @@
+# {{ ansible_managed }}
+# The Slack Agent (ADR-0061): the operator's Claude Code from one private
+# Slack channel. A user service of the operator's, kept running by linger.
+[Unit]
+Description=Deevnet Agent (Claude Code from Slack)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart={{ slack_agent_bin_dir }}/deevnet-slack-agent -channel {{ slack_agent_channel }} -operator {{ slack_agent_slack_user }} -claude {{ slack_agent_claude }} -claude-token-file %d/claude-token -workdir {{ slack_agent_workdir }} -broker-socket {{ slack_agent_broker_socket }}
+# Sealed to the Builder as the operator's user-scoped credentials, and
+# decrypted only into this unit's directory ($CREDENTIALS_DIRECTORY).
+LoadCredentialEncrypted=slack-app-token:{{ slack_agent_cred_dir }}/slack-app-token.cred
+LoadCredentialEncrypted=slack-bot-token:{{ slack_agent_cred_dir }}/slack-bot-token.cred
+LoadCredentialEncrypted=claude-token:{{ slack_agent_cred_dir }}/claude-token.cred
+StateDirectory=deevnet-slack-agent
+RuntimeDirectory=deevnet-slack-agent
+RuntimeDirectoryMode=0700
+# The tools a turn runs: the CLI, Ansible, gh and git as at the terminal.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=on-failure
+RestartSec=30s
+
+[Install]
+WantedBy=default.target

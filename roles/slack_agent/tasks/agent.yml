@@ -1,0 +1,140 @@
+---
+# The agent, a user service of the operator's. Its three tokens come from the
+# inventory vault and are sealed to the Builder as the operator's user-scoped
+# systemd credentials: on disk only encrypted, decrypted only into the unit's
+# own directory. Until the IDs and all three tokens are in the vault, the unit
+# is installed and left stopped.
+
+- name: The operator's user ID
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ slack_agent_user }}"
+
+- name: Know whether the agent is configured
+  ansible.builtin.set_fact:
+    _slack_agent_uid: "{{ ansible_facts.getent_passwd[slack_agent_user][1] }}"
+    _slack_agent_tokens:
+      - {name: slack-app-token, value: "{{ slack_agent_app_token }}", prefix: xapp-}
+      - {name: slack-bot-token, value: "{{ slack_agent_bot_token }}", prefix: xoxb-}
+      - {name: claude-token, value: "{{ slack_agent_claude_token }}", prefix: sk-ant-}
+    _slack_agent_configured: >-
+      {{ (slack_agent_channel | length > 0) and (slack_agent_slack_user | length > 0) and
+         (slack_agent_app_token | length > 0) and (slack_agent_bot_token | length > 0) and
+         (slack_agent_claude_token | length > 0) }}
+  no_log: true
+
+- name: Check the tokens are the right kind
+  ansible.builtin.assert:
+    that: item.value | length == 0 or item.value.startswith(item.prefix)
+    fail_msg: "The vault's {{ item.name }} does not start with {{ item.prefix }}."
+    quiet: true
+  loop: "{{ _slack_agent_tokens }}"
+  loop_control:
+    label: "{{ item.name }}"
+  no_log: true
+
+# The user manager runs without a login, so the agent does.
+- name: Keep the operator's services running without a login
+  ansible.builtin.command:
+    argv: [loginctl, enable-linger, "{{ slack_agent_user }}"]
+    creates: "/var/lib/systemd/linger/{{ slack_agent_user }}"
+
+- name: The directories for the sealed tokens and the unit
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ slack_agent_user }}"
+    group: "{{ slack_agent_group }}"
+    mode: "0700"
+  loop:
+    - "{{ slack_agent_cred_dir }}"
+    - "{{ slack_agent_home }}/.config/systemd/user"
+
+- name: Which tokens are sealed already
+  ansible.builtin.stat:
+    path: "{{ slack_agent_cred_dir }}/{{ item.name }}.cred"
+  loop: "{{ _slack_agent_tokens }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: _slack_agent_sealed
+  no_log: true
+
+# Sealing is not repeatable byte for byte, so a sealed token is opened and
+# compared, and sealed again only when the vault's differs. Nothing printed.
+- name: Open each sealed token to compare it
+  ansible.builtin.command:
+    argv:
+      - systemd-creds
+      - decrypt
+      - --user
+      - "--uid={{ _slack_agent_uid }}"
+      - "--name={{ item.item.name }}"
+      - "{{ item.stat.path }}"
+      - "-"
+  loop: "{{ _slack_agent_sealed.results }}"
+  when: item.stat.exists and item.item.value | length > 0
+  register: _slack_agent_open
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Seal each token that is new or changed
+  ansible.builtin.command:
+    argv:
+      - systemd-creds
+      - encrypt
+      - --user
+      - "--uid={{ _slack_agent_uid }}"
+      - "--name={{ item.item.item.name }}"
+      - "-"
+      - "{{ slack_agent_cred_dir }}/{{ item.item.item.name }}.cred"
+    stdin: "{{ item.item.item.value }}"
+    stdin_add_newline: false
+  loop: "{{ _slack_agent_open.results }}"
+  when:
+    - item.item.item.value | length > 0
+    - item is skipped or item.rc != 0 or item.stdout != item.item.item.value
+  notify: Restart the Slack agent
+  no_log: true
+
+- name: The sealed tokens are the operator's
+  ansible.builtin.file:
+    path: "{{ slack_agent_cred_dir }}/{{ item.name }}.cred"
+    owner: "{{ slack_agent_user }}"
+    group: "{{ slack_agent_group }}"
+    mode: "0600"
+  loop: "{{ _slack_agent_tokens }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.value | length > 0
+  no_log: true
+
+- name: The agent's unit
+  ansible.builtin.template:
+    src: deevnet-slack-agent.service.j2
+    dest: "{{ slack_agent_home }}/.config/systemd/user/deevnet-slack-agent.service"
+    owner: "{{ slack_agent_user }}"
+    group: "{{ slack_agent_group }}"
+    mode: "0644"
+  notify: Restart the Slack agent
+
+- name: Run the agent once it is configured
+  become: true
+  become_user: "{{ slack_agent_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ _slack_agent_uid }}"
+  ansible.builtin.systemd_service:
+    name: deevnet-slack-agent.service
+    scope: user
+    enabled: "{{ _slack_agent_configured | bool }}"
+    state: "{{ 'started' if _slack_agent_configured | bool else 'stopped' }}"
+    daemon_reload: true
+
+- name: Say what is missing
+  ansible.builtin.debug:
+    msg: >-
+      The Slack agent is installed but stopped: put vault_slack_agent_channel, vault_slack_agent_slack_user
+      and the three vault_slack_agent_*_token values in group_vars/all/vault.yml at the terminal, then run
+      this role again.
+  when: not (_slack_agent_configured | bool)

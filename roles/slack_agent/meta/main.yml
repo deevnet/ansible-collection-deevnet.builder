@@ -1,0 +1,7 @@
+---
+galaxy_info:
+  role_name: slack_agent
+  description: The Slack Agent and the session broker on the Builder, from a deevnet-slack-agent release (ADR-0060, ADR-0061)
+  license: MIT
+  min_ansible_version: "2.14"
+dependencies: []

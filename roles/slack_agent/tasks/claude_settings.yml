@@ -1,0 +1,53 @@
+---
+# The operator's user-scope Claude Code settings gain the terminal lock's hooks
+# and the deny rules (ADR-0060 §3), so they hold in every session, at the
+# terminal too. Merged in: whatever else the file holds is kept, and an entry
+# already there is not added twice.
+
+- name: Is Claude Code set up for the operator
+  ansible.builtin.stat:
+    path: "{{ slack_agent_home }}/.claude/settings.json"
+  register: _slack_agent_settings_file
+
+- name: Read the operator's settings
+  ansible.builtin.slurp:
+    src: "{{ slack_agent_home }}/.claude/settings.json"
+  register: _slack_agent_settings_raw
+  when: _slack_agent_settings_file.stat.exists
+
+- name: The deny rules, from the agent itself
+  ansible.builtin.command:
+    argv: ["{{ slack_agent_bin_dir }}/deevnet-slack-agent", deny-rules]
+  register: _slack_agent_deny
+  changed_when: false
+  check_mode: false
+
+- name: Merge them in
+  ansible.builtin.set_fact:
+    _slack_agent_settings_old: "{{ (_slack_agent_settings_raw.content | b64decode | from_json) if _slack_agent_settings_file.stat.exists else {} }}"
+    _slack_agent_settings_add:
+      hooks:
+        SessionStart:
+          - hooks: [{type: command, command: "deevnet-slack-agent terminal-lock start"}]
+        SessionEnd:
+          - hooks: [{type: command, command: "deevnet-slack-agent terminal-lock end"}]
+      permissions: "{{ (_slack_agent_deny.stdout | from_json).permissions }}"
+
+- name: The operator's Claude Code directory
+  ansible.builtin.file:
+    path: "{{ slack_agent_home }}/.claude"
+    state: directory
+    owner: "{{ slack_agent_user }}"
+    group: "{{ slack_agent_group }}"
+    # No mode: an existing directory keeps its own (it holds the transcripts).
+
+- name: Write the operator's settings
+  ansible.builtin.copy:
+    dest: "{{ slack_agent_home }}/.claude/settings.json"
+    content: "{{ _slack_agent_settings_old | combine(_slack_agent_settings_add, recursive=True, list_merge='append_rp') | to_nice_json(indent=2) }}\n"
+    owner: "{{ slack_agent_user }}"
+    group: "{{ slack_agent_group }}"
+    mode: "0644"
+  when: >-
+    not _slack_agent_settings_file.stat.exists or
+    _slack_agent_settings_old != (_slack_agent_settings_old | combine(_slack_agent_settings_add, recursive=True, list_merge='append_rp'))
