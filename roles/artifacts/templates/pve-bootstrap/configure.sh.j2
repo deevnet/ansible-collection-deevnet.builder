@@ -82,6 +82,19 @@ else
     printf '%s\n' "$AUTOPROV_KEY" >> "$HOME_DIR/.ssh/authorized_keys"
     log "installed authorized key"
 fi
+
+# The work-session key (ADR-0060 §2), with its options, so a work session
+# reaches this node before `make session-key` first runs on it. Also public.
+SESSION_KEY='{{ pve_session_key_line }}'
+if [ -n "$SESSION_KEY" ]; then
+    SESSION_KEY_BODY=${SESSION_KEY#* }   # the key without its options
+    if grep -qF "$SESSION_KEY_BODY" "$HOME_DIR/.ssh/authorized_keys"; then
+        log "work-session key already installed"
+    else
+        printf '%s\n' "$SESSION_KEY" >> "$HOME_DIR/.ssh/authorized_keys"
+        log "installed work-session key"
+    fi
+fi
 chmod 0600 "$HOME_DIR/.ssh/authorized_keys"
 chown -R "$AUTOPROV_USER:$AUTOPROV_USER" "$HOME_DIR/.ssh"
 

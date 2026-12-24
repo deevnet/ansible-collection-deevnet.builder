@@ -19,6 +19,11 @@
   loop_control:
     loop_var: artifact_item
 
+# Before the kickstarts and bootstrap scripts, which add it to a_autoprov.
+- name: Publish the work-session key
+  ansible.builtin.import_tasks: publish_session_key.yml
+  tags: [kickstart, pve-bootstrap]
+
 # Tagged so a kickstart change publishes on its own (CHG-0091), without the
 # rest of the role's fetches.
 - name: Publish kickstart files
@@ -28,6 +33,7 @@
 
 - name: Publish Proxmox bare-metal bootstrap scripts
   ansible.builtin.import_tasks: publish_pve_bootstrap.yml
+  tags: [pve-bootstrap]
 
 # Tagged so publishing a container image is a runnable operation on its own.
 # Without it the only route is the whole role, which pulls in its `base`
