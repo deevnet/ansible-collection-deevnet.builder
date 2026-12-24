@@ -1,0 +1,20 @@
+---
+# The work-session key as an authorized_keys line (see the role's defaults),
+# for the kickstarts and images that set up a_autoprov. Fetched by them with
+# a plain GET; a 404 means there is no key to add.
+- name: Publish the work-session key
+  ansible.builtin.copy:
+    dest: "{{ nginx_artifacts_root }}/{{ artifacts_session_key_path }}"
+    content: "{{ artifacts_session_key_line }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  when: artifacts_session_key_line | length > 0
+
+- name: No work-session key published while there is none
+  ansible.builtin.file:
+    path: "{{ nginx_artifacts_root }}/{{ artifacts_session_key_path }}"
+    state: absent
+  become: true
+  when: artifacts_session_key_line | length == 0

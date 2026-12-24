@@ -75,6 +75,7 @@
     pve_fqdn: "{{ item.0 }}.{{ deevnet_substrate }}.{{ deevnet_root_domain }}"
     pve_artifact_base: "{{ bootstrap_artifact_server }}"
     pve_autoprov_pubkey: "{{ _pve_autoprov_pubkey }}"
+    pve_session_key_line: "{{ artifacts_session_key_line }}"
 
 - name: Report where the bootstrap scripts landed
   ansible.builtin.debug:

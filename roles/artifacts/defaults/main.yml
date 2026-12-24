@@ -126,6 +126,17 @@ artifacts_pve_bootstrap_bridge: vmbr0
 artifacts_pve_bootstrap_user: a_autoprov
 artifacts_pve_bootstrap_key_name: a_autoprov_rsa
 
+# The work-session key (ADR-0060 §2, deevnet.mgmt's session_key role), for the
+# builds that set up a_autoprov: published as one ready authorized_keys line,
+# and embedded in the Proxmox bootstrap script, so a host built after the key
+# is made can be reached from a work session before `make session-key` first
+# runs on it. The options match the session_key role's. While the key is
+# empty, nothing is published and the builds add nothing.
+artifacts_session_ssh_key: "{{ deevnet_session_ssh_key | default('') | trim }}"
+artifacts_session_key_options: "no-agent-forwarding,no-port-forwarding,no-X11-forwarding"
+artifacts_session_key_line: "{{ (artifacts_session_key_options ~ ' ' ~ artifacts_session_ssh_key) if artifacts_session_ssh_key | length > 0 else '' }}"
+artifacts_session_key_path: keys/ssh/deevnet_session.authorized_keys
+
 # Resolver for the node. Defaults to the segment gateway (the core router).
 artifacts_pve_bootstrap_dns: ""
 
