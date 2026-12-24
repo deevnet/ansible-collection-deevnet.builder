@@ -1,0 +1,22 @@
+---
+# The Slack Agent and the session broker (ADR-0060, ADR-0061). Order matters:
+# the binaries first, since the Claude Code settings are read from the agent
+# (deny-rules) and both units run them.
+
+- name: Know whose agent it is
+  ansible.builtin.assert:
+    that: slack_agent_user | length > 0
+    fail_msg: "slack_agent_user is empty: set dev_users (the workstation role's) or slack_agent_user."
+    quiet: true
+
+- name: The release
+  ansible.builtin.import_tasks: install.yml
+
+- name: The operator's Claude Code hooks and deny rules
+  ansible.builtin.import_tasks: claude_settings.yml
+
+- name: The session broker
+  ansible.builtin.import_tasks: broker.yml
+
+- name: The agent
+  ansible.builtin.import_tasks: agent.yml

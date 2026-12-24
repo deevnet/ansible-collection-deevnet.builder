@@ -1,0 +1,58 @@
+---
+# slack_agent - the Slack Agent on the Builder (ADR-0060, ADR-0061): the
+# operator works with Claude Code from Slack. Two programs from one
+# deevnet-slack-agent release:
+#
+#   deevnet-slack-agent     a user service of the operator's, joined to one
+#                           private Slack channel, running `claude -p` per turn
+#   deevnet-session-broker  a root system service holding the work-session
+#                           kit, sealed to the TPM, released on an
+#                           authenticator code
+#
+# The role installs both and the operator's Claude Code hooks and deny rules.
+# It never enrolls the kit: that is done by the operator at the terminal (the
+# Slack Agent runbook page), and the broker stays stopped until it is.
+
+# The release to run. It must be staged on the control node first:
+#   make -C deevnet-slack-agent stage VERSION=<this>
+slack_agent_version: v0.1.0
+slack_agent_arch: amd64
+# The Builder's artifact tree: each binary and its .sha256, as CI published
+# them. The role checks one against the other before installing.
+slack_agent_stage_dir: /srv/deevnet-http/binaries/deevnet-slack-agent
+slack_agent_bin_dir: /usr/local/bin
+
+# The operator the agent runs as: the workstation role's first dev_user.
+slack_agent_user: "{{ (dev_users | default([]) | first | default({})).name | default('') }}"
+slack_agent_home: "{{ (dev_users | default([]) | first | default({})).home | default('/home/' ~ slack_agent_user) }}"
+slack_agent_group: "{{ (dev_users | default([]) | first | default({})).primary_group | default(slack_agent_user) }}"
+slack_agent_claude: "{{ slack_agent_home }}/.local/bin/claude"
+slack_agent_workdir: /srv/dvnt
+
+# The Slack side, from group_vars/all/vault.yml, put there by the operator at
+# the terminal (never in an agent's session). The IDs are not secret, but
+# they are the operator's workspace's, and the inventory is public. Until all
+# five are set, the agent is installed and left stopped.
+slack_agent_channel: "{{ vault_slack_agent_channel | default('') }}"
+slack_agent_slack_user: "{{ vault_slack_agent_slack_user | default('') }}"
+slack_agent_app_token: "{{ vault_slack_agent_app_token | default('') }}"
+slack_agent_bot_token: "{{ vault_slack_agent_bot_token | default('') }}"
+# A `claude setup-token` token, on the operator's subscription; renewed yearly.
+slack_agent_claude_token: "{{ vault_slack_agent_claude_token | default('') }}"
+
+# The tokens are sealed to the Builder as the operator's user-scoped systemd
+# credentials, here, and decrypted only into the service's own directory.
+slack_agent_cred_dir: "{{ slack_agent_home }}/.config/deevnet-slack-agent"
+
+# The session broker. The kit is four credentials in /etc/credstore.encrypted,
+# each enrolled by hand; until all four are there the broker does not start,
+# and the agent runs with work sessions off.
+slack_agent_broker_creds:
+  - vault-password
+  - unseal-share
+  - session-key
+  - totp-secret
+slack_agent_broker_credstore: /etc/credstore.encrypted
+slack_agent_broker_socket: /run/deevnet-session-broker/broker.sock
+slack_agent_mgmt_dir: /srv/dvnt/ansible-collection-deevnet.mgmt
+slack_agent_session_length: 4h

@@ -1,0 +1,42 @@
+---
+# The session broker, a root system service. Its kit is enrolled by hand, at
+# the terminal, into the credstore below (the Slack Agent runbook page); the
+# unit's conditions keep it stopped until all four credentials are there.
+
+- name: The encrypted credstore
+  ansible.builtin.file:
+    path: "{{ slack_agent_broker_credstore }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: The broker's unit
+  ansible.builtin.template:
+    src: deevnet-session-broker.service.j2
+    dest: /etc/systemd/system/deevnet-session-broker.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the session broker
+
+- name: Which parts of the kit are enrolled
+  ansible.builtin.stat:
+    path: "{{ slack_agent_broker_credstore }}/{{ item }}"
+  loop: "{{ slack_agent_broker_creds }}"
+  register: _slack_agent_kit
+
+- name: Enable the broker, started once the kit is enrolled
+  ansible.builtin.systemd_service:
+    name: deevnet-session-broker.service
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Say what is missing from the kit
+  ansible.builtin.debug:
+    msg: >-
+      The session broker is waiting for its kit: {{ _slack_agent_kit.results | rejectattr('stat.exists')
+      | map(attribute='item') | join(', ') }} not enrolled in {{ slack_agent_broker_credstore }}.
+      Enroll them at the terminal (the Slack Agent runbook page); work sessions stay off until then.
+  when: not (_slack_agent_kit.results | map(attribute='stat.exists') | min)

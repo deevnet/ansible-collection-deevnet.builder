@@ -1,0 +1,31 @@
+# {{ ansible_managed }}
+# The session broker (ADR-0060): holds the work-session kit, sealed to the
+# TPM, and opens a work session on an authenticator code. It starts only once
+# the whole kit is enrolled, by hand at the terminal.
+[Unit]
+Description=Deevnet session broker (work sessions opened from Slack)
+After=network-online.target
+Wants=network-online.target
+{% for c in slack_agent_broker_creds %}
+ConditionPathExists={{ slack_agent_broker_credstore }}/{{ c }}
+{% endfor %}
+
+[Service]
+Type=simple
+ExecStart={{ slack_agent_bin_dir }}/deevnet-session-broker serve -operator {{ slack_agent_user }} -mgmt-dir {{ slack_agent_mgmt_dir }} -length {{ slack_agent_session_length }}
+{% for c in slack_agent_broker_creds %}
+LoadCredentialEncrypted={{ c }}
+{% endfor %}
+StateDirectory=deevnet-session-broker
+StateDirectoryMode=0700
+# The sockets' directory: open to the operator, who reaches the sockets;
+# the broker itself answers only the operator's user and root.
+RuntimeDirectory=deevnet-session-broker
+RuntimeDirectoryMode=0755
+# Stopping ends a work session: it closes it, sealing OpenBao, first.
+TimeoutStopSec=3min
+Restart=on-failure
+RestartSec=10s
+
+[Install]
+WantedBy=multi-user.target

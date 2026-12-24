@@ -37,6 +37,14 @@
     - role: patch_mcp
       tags: [patch_mcp]
 
+# The Slack Agent and the session broker (ADR-0060, ADR-0061): after the
+# workstation role, whose operator account and Claude Code they use.
+- hosts: slack_agents
+  become: true
+  roles:
+    - role: slack_agent
+      tags: [slack_agent]
+
 # The read-only account the update watcher logs in to.
 - hosts: builder
   become: true

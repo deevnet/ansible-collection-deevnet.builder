@@ -2,7 +2,7 @@
         publish clean-deps clean-project deep-clean all bootstrap-auth core-auth \
         update-watch update-watch-now update-watch-show update-watch-dry-run update-watch-ack update-watch-triage \
         health-watch health-watch-now health-watch-dry-run \
-        patch-mcp patch-mcp-test patch-mcp-test-refresh patch-mcp-register
+        patch-mcp patch-mcp-test patch-mcp-test-refresh patch-mcp-register slack-agent
 
 # ---------- Config ----------
 COLLECTION_NAME ?= deevnet-builder
@@ -119,6 +119,9 @@ help:
 "" \
 "  health-watch-dry-run" \
 "      Print what the health watcher finds, without changing its state or the banner" \
+"" \
+"  slack-agent" \
+"      Deploy the Slack Agent and the session broker on the Builder from a staged release (at the terminal: reads the vault)" \
 "" \
 "  patch-mcp" \
 "      Deploy deevnet-patch-mcp on the Builder: patch tools for Claude over MCP (stdio), its polkit rule," \
@@ -332,6 +335,13 @@ health-watch-now:
 
 health-watch-dry-run:
 	sudo -u deevnet-watch /usr/local/sbin/deevnet-health-watch --config /etc/deevnet/health-watch.json --dry-run
+
+# ---------- The Slack Agent and the session broker ----------
+# Run at the terminal: it reads the vault. Stage the release first
+# (make -C ../deevnet-slack-agent stage VERSION=...).
+slack-agent: install-dev
+	@ANSIBLE_COLLECTIONS_PATH="$(PROJECT_COLLECTIONS_PATH):$(USER_COLLECTIONS_PATH)" \
+	  ansible-playbook playbooks/site.yml --limit slack_agents --tags slack_agent
 
 # ---------- Patch tools for Claude (MCP) ----------
 patch-mcp: install-dev

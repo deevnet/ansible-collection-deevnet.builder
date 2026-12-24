@@ -1,0 +1,26 @@
+---
+# Restarting the broker closes an open work session first (it seals OpenBao
+# on stop). It is restarted only when running: a broker still waiting for its
+# kit stays skipped by its conditions.
+- name: Reload systemd for the broker
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  listen: Restart the session broker
+
+- name: Restart the session broker if it is running
+  ansible.builtin.command:
+    argv: [systemctl, try-restart, deevnet-session-broker.service]
+  changed_when: true
+  listen: Restart the session broker
+
+- name: Restart the Slack agent
+  become: true
+  become_user: "{{ slack_agent_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ _slack_agent_uid }}"
+  ansible.builtin.systemd_service:
+    name: deevnet-slack-agent.service
+    scope: user
+    state: restarted
+    daemon_reload: true
+  when: _slack_agent_configured | bool
