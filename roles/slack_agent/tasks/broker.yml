@@ -26,6 +26,20 @@
   loop: "{{ slack_agent_broker_creds }}"
   register: _slack_agent_kit
 
+# systemd-creds encrypt writes with the umask (0644). The folder already keeps
+# others out, but each part of the kit is root's alone too.
+- name: Each enrolled part of the kit is root's alone
+  ansible.builtin.file:
+    path: "{{ item.stat.path }}"
+    state: file
+    owner: root
+    group: root
+    mode: "0600"
+  loop: "{{ _slack_agent_kit.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.stat.exists
+
 - name: Enable the broker, started once the kit is enrolled
   ansible.builtin.systemd_service:
     name: deevnet-session-broker.service
