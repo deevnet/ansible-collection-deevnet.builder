@@ -9,6 +9,12 @@
     fail_msg: "slack_agent_user is empty: set dev_users (the workstation role's) or slack_agent_user."
     quiet: true
 
+- name: The tools the operator enrolls the kit with
+  become: true
+  ansible.builtin.dnf:
+    name: "{{ slack_agent_packages }}"
+    state: present
+
 - name: The release
   ansible.builtin.import_tasks: install.yml
 
