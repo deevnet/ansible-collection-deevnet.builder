@@ -29,6 +29,12 @@
       hooks:
         SessionStart:
           - hooks: [{type: command, command: "deevnet-slack-agent terminal-lock start"}]
+        # A prompt takes back work handed to Slack (`take over`); a turn's end
+        # says the session is idle and can be handed over.
+        UserPromptSubmit:
+          - hooks: [{type: command, command: "deevnet-slack-agent terminal-lock prompt"}]
+        Stop:
+          - hooks: [{type: command, command: "deevnet-slack-agent terminal-lock stop"}]
         SessionEnd:
           - hooks: [{type: command, command: "deevnet-slack-agent terminal-lock end"}]
       permissions: "{{ (_slack_agent_deny.stdout | from_json).permissions }}"
